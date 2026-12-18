@@ -3,16 +3,16 @@ package canner.andpy
 import android.content.Context
 import android.system.Os
 import android.util.Log
+import java.io.BufferedInputStream
 import java.io.File
-import java.io.FileNotFoundException
-import java.io.InputStream
+import java.util.zip.ZipInputStream
 
 /**
  * Bootstraps the bundled, relocatable CPython runtime.
  *
  * The APK ships:
  *  - libandpy_python.so (our launcher) + libpython + its native dependencies in jniLibs
- *  - the trimmed standard library + pip in assets/python
+ *  - the trimmed standard library + pip in assets/python.zip
  *
  * On first launch assets are extracted to filesDir/python.  `python`, `python3`,
  * `pip` and `pip3` are symlinks (in filesDir/bin) to the launcher in the APK
@@ -33,13 +33,14 @@ class PythonRuntime(private val context: Context) {
         val marker = File(pythonHome, MARKER)
         val coreOk =
             File(pythonHome, "lib/python3.14/os.py").exists() &&
-                File(pythonHome, "lib/python3.14/site-packages/pip/__init__.py").exists()
+                File(pythonHome, "lib/python3.14/site-packages/pip/__init__.py").exists() &&
+                File(pythonHome, "lib/python3.14/site-packages/pip/_internal/cli/main.py").exists()
 
         if (!(marker.exists() && marker.readText() == RUNTIME_VERSION && coreOk)) {
             Log.i(TAG, "installing bundled Python runtime")
             pythonHome.deleteRecursively()
             pythonHome.mkdirs()
-            copyAssetDir("python", pythonHome)
+            extractPythonZip()
             marker.writeText(RUNTIME_VERSION)
         }
 
@@ -70,22 +71,25 @@ class PythonRuntime(private val context: Context) {
         }
     }
 
-    private fun copyAssetDir(assetPath: String, target: File) {
-        val children = context.assets.list(assetPath) ?: return
-        target.mkdirs()
-        for (name in children) {
-            val childAsset = "$assetPath/$name"
-            val childTarget = File(target, name)
-            val input: InputStream? = try {
-                context.assets.open(childAsset)
-            } catch (e: FileNotFoundException) {
-                null
-            }
-            if (input == null) {
-                copyAssetDir(childAsset, childTarget)
-            } else {
-                input.use { ins ->
-                    childTarget.outputStream().buffered().use { out -> ins.copyTo(out) }
+    private fun extractPythonZip() {
+        val root = pythonHome.canonicalFile
+        context.assets.open("python.zip").use { raw ->
+            ZipInputStream(BufferedInputStream(raw)).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    val name = entry.name
+                    val target = File(pythonHome, name).canonicalFile
+                    if (target != root && !target.path.startsWith(root.path + File.separator)) {
+                        throw IllegalStateException("python.zip 含非法路径: $name")
+                    }
+                    if (entry.isDirectory) {
+                        target.mkdirs()
+                    } else {
+                        target.parentFile?.mkdirs()
+                        target.outputStream().buffered().use { out -> zis.copyTo(out) }
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
                 }
             }
         }
@@ -140,7 +144,7 @@ class PythonRuntime(private val context: Context) {
     companion object {
         private const val TAG = "AndPyRuntime"
         private const val MARKER = ".andpy_runtime"
-        const val RUNTIME_VERSION = "andpy-python-3.14.11-r1"
+        const val RUNTIME_VERSION = "andpy-python-3.14.11-r2"
 
         val SAMPLE = """
             import sys, platform

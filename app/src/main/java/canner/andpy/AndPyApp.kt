@@ -4,7 +4,15 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Base64
+import android.webkit.ConsoleMessage
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -54,6 +62,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -69,7 +78,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.webkit.WebViewAssetLoader
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -90,6 +101,22 @@ private const val WELCOME_LOG =
 
 private class WebViewHolder {
     var webView: WebView? = null
+}
+
+/** JS bridge used by the editor page to report readiness and errors. */
+class EditorHost {
+    var onReady: (() -> Unit)? = null
+    var onError: ((String) -> Unit)? = null
+
+    @JavascriptInterface
+    fun ready() {
+        onReady?.invoke()
+    }
+
+    @JavascriptInterface
+    fun error(message: String?) {
+        onError?.invoke(message ?: "unknown editor error")
+    }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -155,11 +182,16 @@ private fun MainScreen(runtime: PythonRuntime) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val holder = remember { WebViewHolder() }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val editorHost = remember { EditorHost() }
 
     var screen by remember { mutableStateOf(AppScreen.EDITOR) }
     var currentFile by remember { mutableStateOf(runtime.listFiles().firstOrNull() ?: "main.py") }
     var files by remember { mutableStateOf(runtime.listFiles()) }
     var loaded by remember { mutableStateOf(false) }
+    var jsReady by remember { mutableStateOf(false) }
+    var editorError by remember { mutableStateOf<String?>(null) }
+    var editorGeneration by remember { mutableStateOf(0) }
     var showFiles by remember { mutableStateOf(false) }
     var newFileName by remember { mutableStateOf("") }
 
@@ -173,6 +205,16 @@ private fun MainScreen(runtime: PythonRuntime) {
     var pendingTermux by remember { mutableStateOf(false) }
     var showTermuxHelp by remember { mutableStateOf(false) }
 
+    editorHost.onReady = {
+        mainHandler.post {
+            jsReady = true
+            editorError = null
+        }
+    }
+    editorHost.onError = { message ->
+        mainHandler.post { editorError = message }
+    }
+
     fun toast(msg: String) {
         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
     }
@@ -184,7 +226,7 @@ private fun MainScreen(runtime: PythonRuntime) {
 
     fun readEditor(callback: (String?) -> Unit) {
         val wv = holder.webView
-        if (wv == null || !loaded) {
+        if (wv == null || !loaded || !jsReady) {
             callback(null)
             return
         }
@@ -387,8 +429,8 @@ private fun MainScreen(runtime: PythonRuntime) {
 
     // Load the current file into CodeMirror whenever the editor page becomes ready
     // or the current file changes.
-    LaunchedEffect(loaded, currentFile, screen) {
-        if (screen == AppScreen.EDITOR && loaded) {
+    LaunchedEffect(loaded, jsReady, currentFile, screen) {
+        if (screen == AppScreen.EDITOR && loaded && jsReady) {
             val text = withContext(Dispatchers.IO) {
                 runCatching { runtime.readFile(currentFile) }.getOrDefault("")
             }
@@ -402,7 +444,22 @@ private fun MainScreen(runtime: PythonRuntime) {
     LaunchedEffect(screen) {
         if (screen != AppScreen.EDITOR) {
             loaded = false
+            jsReady = false
+            editorError = null
             holder.webView = null
+        }
+    }
+
+    // If the WebView never finishes loading (or CodeMirror never starts), show
+    // the error inside the native UI so it can be reported without logcat.
+    LaunchedEffect(screen, loaded, jsReady, editorGeneration) {
+        if (screen == AppScreen.EDITOR && (!loaded || !jsReady)) {
+            delay(8000)
+            if (!loaded) {
+                editorError = editorError ?: "编辑器页面在 8 秒内没有完成加载。"
+            } else if (!jsReady) {
+                editorError = editorError ?: "编辑器页面已加载，但 CodeMirror 脚本没有初始化。"
+            }
         }
     }
 
@@ -487,29 +544,100 @@ private fun MainScreen(runtime: PythonRuntime) {
         Box(Modifier.fillMaxSize().padding(padding).background(EditorBg)) {
             when (screen) {
                 AppScreen.EDITOR -> {
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = { ctx ->
-                            WebView(ctx).apply {
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = true
-                                settings.allowFileAccess = true
-                                settings.cacheMode = WebSettings.LOAD_NO_CACHE
-                                settings.builtInZoomControls = false
-                                settings.displayZoomControls = false
-                                setBackgroundColor(android.graphics.Color.parseColor("#0E1116"))
-                                webViewClient = object : WebViewClient() {
-                                    override fun onPageFinished(view: WebView?, url: String?) {
-                                        super.onPageFinished(view, url)
-                                        loaded = true
+                    val assetLoader = remember {
+                        WebViewAssetLoader.Builder()
+                            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
+                            .build()
+                    }
+                    Box(Modifier.fillMaxSize()) {
+                        key(editorGeneration) {
+                            AndroidView(
+                                modifier = Modifier.fillMaxSize(),
+                                factory = { ctx ->
+                                    WebView(ctx).apply {
+                                        settings.javaScriptEnabled = true
+                                        settings.domStorageEnabled = true
+                                        settings.allowFileAccess = true
+                                        settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                                        settings.builtInZoomControls = false
+                                        settings.displayZoomControls = false
+                                        setBackgroundColor(android.graphics.Color.parseColor("#0E1116"))
+                                        addJavascriptInterface(editorHost, "AndPyHost")
+                                        webChromeClient = object : WebChromeClient() {
+                                            override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                                                if (consoleMessage != null &&
+                                                    consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR
+                                                ) {
+                                                    editorHost.onError?.invoke(
+                                                        "JS console: ${consoleMessage.message()} " +
+                                                            "(${consoleMessage.sourceId()}:${consoleMessage.lineNumber()})"
+                                                    )
+                                                }
+                                                return true
+                                            }
+                                        }
+                                        webViewClient = object : WebViewClient() {
+                                            override fun shouldInterceptRequest(
+                                                view: WebView?,
+                                                request: WebResourceRequest?
+                                            ): WebResourceResponse? {
+                                                return request?.let { assetLoader.shouldInterceptRequest(it.url) }
+                                            }
+
+                                            override fun onPageFinished(view: WebView?, url: String?) {
+                                                super.onPageFinished(view, url)
+                                                loaded = true
+                                            }
+
+                                            override fun onReceivedError(
+                                                view: WebView?,
+                                                request: WebResourceRequest?,
+                                                error: WebResourceError?
+                                            ) {
+                                                if (request?.isForMainFrame == true) {
+                                                    editorHost.onError?.invoke(
+                                                        "WebView 加载失败: ${error?.description ?: ""} " +
+                                                            "(code ${error?.errorCode})"
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        holder.webView = this
+                                        loadUrl("https://appassets.androidplatform.net/assets/editor/index.html")
                                     }
-                                }
-                                holder.webView = this
-                                loadUrl("file:///android_asset/editor/index.html")
+                                },
+                                update = { wv -> holder.webView = wv }
+                            )
+                        }
+
+                        if (editorError != null) {
+                            Column(
+                                Modifier.fillMaxSize().background(EditorBg).padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Text(
+                                    "编辑器没有正常加载",
+                                    color = Color(0xFFF7768E),
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    editorError!!,
+                                    color = Color(0xFFD6DEE8),
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())
+                                )
+                                Button(onClick = {
+                                    editorError = null
+                                    loaded = false
+                                    jsReady = false
+                                    holder.webView = null
+                                    editorGeneration++
+                                }) { Text("重试") }
                             }
-                        },
-                        update = { wv -> holder.webView = wv }
-                    )
+                        }
+                    }
                 }
 
                 AppScreen.TERMINAL -> {

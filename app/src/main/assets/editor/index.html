@@ -3,16 +3,40 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <script>
+    window.__andpyReport = function (message) {
+      try {
+        if (window.AndPyHost && window.AndPyHost.error) {
+          window.AndPyHost.error(String(message));
+        }
+      } catch (e) {
+        // ignore
+      }
+    };
+    window.onerror = function (message, source, lineno, colno, error) {
+      window.__andpyReport(
+        "JS error: " + message + " @ " + (source || "") + ":" + lineno + ":" + colno +
+        (error && error.stack ? "\n" + error.stack : "")
+      );
+      return false;
+    };
+    window.addEventListener("unhandledrejection", function (e) {
+      window.__andpyReport(
+        "Unhandled promise rejection: " +
+        (e.reason && (e.reason.stack || e.reason.message) || e.reason)
+      );
+    });
+  </script>
   <link rel="stylesheet" href="lib/codemirror.css">
   <link rel="stylesheet" href="theme/material-darker.css">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <div id="editor"></div>
-  <script src="lib/codemirror.js"></script>
-  <script src="mode/python/python.js"></script>
-  <script src="addon/edit/matchbrackets.js"></script>
-  <script src="addon/edit/closebrackets.js"></script>
-  <script src="app.js"></script>
+  <script src="lib/codemirror.js" onerror="__andpyReport('加载失败: lib/codemirror.js')"></script>
+  <script src="mode/python/python.js" onerror="__andpyReport('加载失败: mode/python/python.js')"></script>
+  <script src="addon/edit/matchbrackets.js" onerror="__andpyReport('加载失败: addon/edit/matchbrackets.js')"></script>
+  <script src="addon/edit/closebrackets.js" onerror="__andpyReport('加载失败: addon/edit/closebrackets.js')"></script>
+  <script src="app.js" onerror="__andpyReport('加载失败: app.js')"></script>
 </body>
 </html>
