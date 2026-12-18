@@ -36,19 +36,28 @@ class PythonRuntime(private val context: Context) {
                 File(pythonHome, "lib/python3.14/site-packages/pip/__init__.py").exists() &&
                 File(pythonHome, "lib/python3.14/site-packages/pip/_internal/cli/main.py").exists()
 
+        AppLog.log(
+            "runtime",
+            "ensureInstalled: version=$RUNTIME_VERSION, installedMarker=" +
+                (if (marker.exists()) marker.readText() else "none") + ", coreOk=$coreOk"
+        )
         if (!(marker.exists() && marker.readText() == RUNTIME_VERSION && coreOk)) {
             Log.i(TAG, "installing bundled Python runtime")
+            AppLog.log("runtime", "extracting assets/python.zip -> ${pythonHome.absolutePath}")
             pythonHome.deleteRecursively()
             pythonHome.mkdirs()
             extractPythonZip()
             marker.writeText(RUNTIME_VERSION)
+            AppLog.log("runtime", "runtime extracted")
         }
 
         ensureShortcuts()
+        AppLog.log("runtime", "launcher=${launcher.absolutePath}, exists=${launcher.exists()}, executable=${launcher.canExecute()}")
 
         val main = File(workspace, "main.py")
         if (!main.exists()) {
             main.writeText(SAMPLE)
+            AppLog.log("runtime", "created sample ${main.absolutePath}")
         }
     }
 
@@ -66,6 +75,7 @@ class PythonRuntime(private val context: Context) {
                 Os.symlink(launcher.absolutePath, link.absolutePath)
             } catch (e: Exception) {
                 Log.e(TAG, "symlink $name failed", e)
+                AppLog.log("runtime", "symlink $name failed: ${e.stackTraceToString()}")
                 throw IllegalStateException("无法创建 $name 命令: ${e.message}", e)
             }
         }

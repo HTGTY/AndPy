@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.view.ViewTreeObserver
 import android.util.Base64
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
@@ -97,7 +98,8 @@ private enum class TerminalMode { LOCAL, TERMUX }
 private const val WELCOME_LOG =
     "AndPy 终端\n" +
         "本地模式：Android /system/bin/sh + 内置 Python 3.14 + pip\n" +
-        "示例：python main.py    pip install requests    ls -la\n\n"
+        "示例：python main.py    pip install requests    ls -la\n" +
+        "日志目录：/sdcard/Android/data/canner.andpy/files/logs/\n\n"
 
 private class WebViewHolder {
     var webView: WebView? = null
@@ -107,6 +109,7 @@ private class WebViewHolder {
 class EditorHost {
     var onReady: (() -> Unit)? = null
     var onError: ((String) -> Unit)? = null
+    var onInfo: ((String) -> Unit)? = null
 
     @JavascriptInterface
     fun ready() {
@@ -116,6 +119,11 @@ class EditorHost {
     @JavascriptInterface
     fun error(message: String?) {
         onError?.invoke(message ?: "unknown editor error")
+    }
+
+    @JavascriptInterface
+    fun info(message: String?) {
+        onInfo?.invoke(message ?: "")
     }
 }
 
@@ -133,8 +141,10 @@ fun AndPyApp(runtime: PythonRuntime) {
         error = null
         try {
             withContext(Dispatchers.IO) { runtime.ensureInstalled() }
+            AppLog.log("boot", "runtime ready")
             ready = true
         } catch (t: Throwable) {
+            AppLog.log("boot", "startup failed: ${t.stackTraceToString()}")
             error = t.stackTraceToString()
         }
     }
@@ -208,11 +218,19 @@ private fun MainScreen(runtime: PythonRuntime) {
     editorHost.onReady = {
         mainHandler.post {
             jsReady = true
-            editorError = null
+            AppLog.log("editor", "JS ready")
+            // Only clear the loading-timeout hint. Real asset/JS errors stay visible.
+            if (editorError?.startsWith("编辑器页面") == true) editorError = null
         }
     }
     editorHost.onError = { message ->
-        mainHandler.post { editorError = message }
+        mainHandler.post {
+            AppLog.log("editor", "error: $message")
+            editorError = message
+        }
+    }
+    editorHost.onInfo = { message ->
+        mainHandler.post { AppLog.log("editor", "diag: $message") }
     }
 
     fun toast(msg: String) {
@@ -220,6 +238,7 @@ private fun MainScreen(runtime: PythonRuntime) {
     }
 
     fun appendTerm(text: String) {
+        AppLog.terminal(text)
         val merged = terminalLog + text
         terminalLog = if (merged.length > 250_000) merged.takeLast(250_000) else merged
     }
@@ -248,6 +267,7 @@ private fun MainScreen(runtime: PythonRuntime) {
                     runCatching { runtime.writeFile(file, text) }
                 }
                 if (result.isFailure) {
+                    AppLog.log("file", "save failed $file: ${result.exceptionOrNull()?.message}")
                     toast("保存失败: ${result.exceptionOrNull()?.message}")
                 } else {
                     then?.invoke()
@@ -305,6 +325,7 @@ private fun MainScreen(runtime: PythonRuntime) {
         }
 
         appendTerm("\n$ $cmd\n")
+        AppLog.log("shell", "run cwd=${terminalCwd.absolutePath}: $cmd")
         // Android's java.lang.Process 没有公开 pid，用 shell 自己把 $$ 写进文件。
         val pidFile = java.io.File(context.cacheDir, "andpy-pid-${System.nanoTime()}")
         pidFile.delete()
@@ -348,6 +369,7 @@ private fun MainScreen(runtime: PythonRuntime) {
                 currentPid = null
                 running = false
             }
+            AppLog.log("shell", "exit $code: $cmd")
             appendTerm("\n[退出码 $code]\n")
         }
     }
@@ -358,8 +380,10 @@ private fun MainScreen(runtime: PythonRuntime) {
             return
         }
         appendTerm("\n[Termux] $ $cmd\n")
+        AppLog.log("termux", "send: $cmd")
         val err = TermuxBridge.send(context, cmd)
         if (err != null) {
+            AppLog.log("termux", "send failed: $err")
             appendTerm("发送失败：$err\n")
             return
         }
@@ -369,7 +393,7 @@ private fun MainScreen(runtime: PythonRuntime) {
     }
 
     fun sendTerminal() {
-        val cmd = command.trim()
+        val cmd = normalizeTerminalCommand(command.trim())
         if (cmd.isEmpty() || running) return
         command = ""
         if (terminalMode == TerminalMode.LOCAL) runLocal(cmd) else runTermux(cmd)
@@ -454,10 +478,12 @@ private fun MainScreen(runtime: PythonRuntime) {
     // the error inside the native UI so it can be reported without logcat.
     LaunchedEffect(screen, loaded, jsReady, editorGeneration) {
         if (screen == AppScreen.EDITOR && (!loaded || !jsReady)) {
-            delay(8000)
+            delay(10000)
             if (!loaded) {
-                editorError = editorError ?: "编辑器页面在 8 秒内没有完成加载。"
+                AppLog.log("editor", "timeout: page not loaded after 10s")
+                editorError = editorError ?: "编辑器页面在 10 秒内没有完成加载。"
             } else if (!jsReady) {
+                AppLog.log("editor", "timeout: page loaded but JS not ready after 10s")
                 editorError = editorError ?: "编辑器页面已加载，但 CodeMirror 脚本没有初始化。"
             }
         }
@@ -554,7 +580,8 @@ private fun MainScreen(runtime: PythonRuntime) {
                             AndroidView(
                                 modifier = Modifier.fillMaxSize(),
                                 factory = { ctx ->
-                                    WebView(ctx).apply {
+                                    AppLog.log("editor", "creating WebView")
+                                    val wv = WebView(ctx).apply {
                                         settings.javaScriptEnabled = true
                                         settings.domStorageEnabled = true
                                         settings.allowFileAccess = true
@@ -586,6 +613,7 @@ private fun MainScreen(runtime: PythonRuntime) {
 
                                             override fun onPageFinished(view: WebView?, url: String?) {
                                                 super.onPageFinished(view, url)
+                                                AppLog.log("editor", "onPageFinished: $url")
                                                 loaded = true
                                             }
 
@@ -595,6 +623,10 @@ private fun MainScreen(runtime: PythonRuntime) {
                                                 error: WebResourceError?
                                             ) {
                                                 if (request?.isForMainFrame == true) {
+                                                    AppLog.log(
+                                                        "editor",
+                                                        "onReceivedError: ${error?.description ?: ""} (code ${error?.errorCode})"
+                                                    )
                                                     editorHost.onError?.invoke(
                                                         "WebView 加载失败: ${error?.description ?: ""} " +
                                                             "(code ${error?.errorCode})"
@@ -602,9 +634,23 @@ private fun MainScreen(runtime: PythonRuntime) {
                                                 }
                                             }
                                         }
-                                        holder.webView = this
-                                        loadUrl("https://appassets.androidplatform.net/assets/editor/index.html")
                                     }
+                                    holder.webView = wv
+                                    // Load only after the native view has real dimensions. Loading while
+                                    // it is 0x0 can make the HTML viewport height collapse to 0, leaving
+                                    // a blank (black) page even though CodeMirror initialized.
+                                    wv.viewTreeObserver.addOnGlobalLayoutListener(
+                                        object : ViewTreeObserver.OnGlobalLayoutListener {
+                                            override fun onGlobalLayout() {
+                                                if (wv.width > 0 && wv.height > 0) {
+                                                    wv.viewTreeObserver.removeOnGlobalLayoutListener(this)
+                                                    AppLog.log("editor", "layout ${wv.width}x${wv.height}, loading editor page")
+                                                    wv.loadUrl("https://appassets.androidplatform.net/assets/editor/index.html")
+                                                }
+                                            }
+                                        }
+                                    )
+                                    wv
                                 },
                                 update = { wv -> holder.webView = wv }
                             )
@@ -628,7 +674,13 @@ private fun MainScreen(runtime: PythonRuntime) {
                                     fontFamily = FontFamily.Monospace,
                                     modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())
                                 )
+                                Text(
+                                    "详细日志：/sdcard/Android/data/canner.andpy/files/logs/andpy.log",
+                                    color = Color(0xFF8B98A5),
+                                    fontSize = 11.sp
+                                )
                                 Button(onClick = {
+                                    AppLog.log("editor", "retry requested")
                                     editorError = null
                                     loaded = false
                                     jsReady = false
@@ -705,7 +757,7 @@ private fun MainScreen(runtime: PythonRuntime) {
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = 13.sp
                                 ),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send, autoCorrectEnabled = false),
                                 keyboardActions = KeyboardActions(onSend = { sendTerminal() })
                             )
                             if (running) {
@@ -819,6 +871,11 @@ private suspend fun pump(input: InputStream, emit: (String) -> Unit) {
         // The process was killed or the pipe closed.
     }
 }
+
+private fun normalizeTerminalCommand(command: String): String =
+    command.replace('\u201C', '"').replace('\u201D', '"')
+        .replace('\u2018', '\'').replace('\u2019', '\'')
+        .replace('\u00A0', ' ')
 
 private fun encodeEditorBase64(text: String): String =
     Base64.encodeToString(text.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)

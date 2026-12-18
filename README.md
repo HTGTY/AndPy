@@ -119,16 +119,29 @@ v0.1.0（2026-12-18 用户真机）：
 - ❌ `pip install` 报 `No module named 'pip._internal'`（已定位为运行时资源提取问题）
 - ❌ 编辑器页面显示黑屏（CodeMirror 未加载）
 
-v0.2.0 的对应修改：
+v0.2.0 真机结果：
 
-- 标准库 + pip 改为单个 `assets/python.zip`，用 `ZipInputStream` 解压；运行时版本号升级会强制重新提取
-- 编辑器改用 `WebViewAssetLoader` 从 `https://appassets.androidplatform.net/assets/...` 加载，
-  并增加 JS 错误桥接、8 秒加载超时、原生错误面板和“重试”按钮
-- CI 增加 APK 内容校验：确认编辑器资源和完整 `pip/_internal` 确实在包里
+- ✅ pip 可正常安装 `requests`
+- ✅ 编辑器右上角“运行”能正常执行
+- ❌ 编辑器仍黑屏；红色错误面板一闪而过（根因：HTML 引用的 `mode/python/python.js`、
+  `addon/edit/*.js` 路径和实际文件不一致，三个脚本 404）
+- ❌ 终端输入带双引号的命令时报 `no closing quote`（中文输入法/自动纠错可能把直引号变成弯引号）
+
+v0.3.0 修改：
+
+- 修正 CodeMirror mode/addon 路径；CI 增加“HTML 引用的资源必须存在”的检查
+- WebView 延迟到有真实尺寸后再加载；JS 用 `window.innerHeight` 以像素显式设置编辑器高度，
+  避免 Compose 下 WebView 初始视口高度为 0 导致黑屏
+- 真正错误会保留在错误面板；增加编辑器尺寸诊断
+- 终端关闭自动纠错，并把弯引号/不间断空格规范化为 ASCII 后再执行
+- **新增日志**：写入 `/sdcard/Android/data/canner.andpy/files/logs/`
+  - `andpy.log`：启动、运行时解压、WebView/编辑器错误、尺寸诊断、终端命令与退出码
+  - `terminal.log`：本地/Termux 终端输出记录
+  - 每个文件超过 2MB 自动轮转为 `.1`
 
 ## 已知问题 / 下一步
 
-- v0.2.0 的编辑器/pip 修复还需要真机验证
+- v0.3.0 的编辑器修复还需要真机验证
 - 终端目前是“命令输入 + 实时输出”，不是完整 PTY；如需 vim/top 交互可后续加 PTY
 - 文件管理暂只支持应用工作区；后续加 SAF 导入/导出、多标签、撤销增强
 - 首次启动解压标准库需几秒，可后续优化为 zipimport/预编译

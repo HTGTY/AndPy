@@ -1,9 +1,10 @@
 package canner.andpy
 
+import android.os.Build
 import android.os.Bundle
+import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
@@ -12,6 +13,17 @@ import androidx.compose.ui.graphics.Color
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppLog.init(applicationContext)
+        val version = runCatching {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        }.getOrNull() ?: "?"
+        val webViewPackage = WebView.getCurrentWebViewPackage()
+        AppLog.log(
+            "app",
+            "start AndPy $version | Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) | " +
+                "WebView ${webViewPackage?.packageName ?: "none"} ${webViewPackage?.versionName ?: ""}"
+        )
+        AppLog.log("app", "log dir: ${AppLog.dir()?.absolutePath ?: "unavailable"}")
         val runtime = PythonRuntime(applicationContext)
         setContent {
             AndPyTheme {
