@@ -169,6 +169,7 @@ private fun MainScreen(runtime: PythonRuntime) {
     var terminalCwd by remember { mutableStateOf(runtime.workspace) }
     var running by remember { mutableStateOf(false) }
     var currentProcess by remember { mutableStateOf<Process?>(null) }
+    var currentPid by remember { mutableStateOf<Int?>(null) }
     var pendingTermux by remember { mutableStateOf(false) }
     var showTermuxHelp by remember { mutableStateOf(false) }
 
@@ -181,10 +182,10 @@ private fun MainScreen(runtime: PythonRuntime) {
         terminalLog = if (merged.length > 250_000) merged.takeLast(250_000) else merged
     }
 
-    fun readEditor(callback: (String) -> Unit) {
+    fun readEditor(callback: (String?) -> Unit) {
         val wv = holder.webView
         if (wv == null || !loaded) {
-            callback("")
+            callback(null)
             return
         }
         wv.evaluateJavascript("AndPyEditor.getTextBase64()") { raw ->
@@ -195,6 +196,11 @@ private fun MainScreen(runtime: PythonRuntime) {
     fun saveCurrent(then: (() -> Unit)? = null) {
         val file = currentFile
         readEditor { text ->
+            if (text == null) {
+                // 编辑器还没加载完成：没有未保存的内容，直接继续。
+                then?.invoke()
+                return@readEditor
+            }
             scope.launch {
                 val result = withContext(Dispatchers.IO) {
                     runCatching { runtime.writeFile(file, text) }
@@ -219,7 +225,13 @@ private fun MainScreen(runtime: PythonRuntime) {
             return
         }
         appendTerm("\n正在停止…\n")
-        scope.launch(Dispatchers.IO) { ShellUtil.killTree(proc.pid().toInt()) }
+        val pid = currentPid
+        if (pid != null) {
+            scope.launch(Dispatchers.IO) { ShellUtil.killTree(pid) }
+        } else {
+            // PID 文件尚未写入时，先尝试直接结束 shell。
+            proc.destroy()
+        }
     }
 
     fun runLocal(cmd: String) {
@@ -251,7 +263,11 @@ private fun MainScreen(runtime: PythonRuntime) {
         }
 
         appendTerm("\n$ $cmd\n")
-        val builder = ProcessBuilder("/system/bin/sh", "-c", cmd)
+        // Android's java.lang.Process 没有公开 pid，用 shell 自己把 $$ 写进文件。
+        val pidFile = java.io.File(context.cacheDir, "andpy-pid-${System.nanoTime()}")
+        pidFile.delete()
+        val wrapped = "echo \$\$ > " + ShellUtil.quote(pidFile.absolutePath) + "\n" + cmd
+        val builder = ProcessBuilder("/system/bin/sh", "-c", wrapped)
         builder.directory(terminalCwd)
         builder.environment().putAll(runtime.env())
         val proc = try {
@@ -261,15 +277,33 @@ private fun MainScreen(runtime: PythonRuntime) {
             return
         }
         currentProcess = proc
+        currentPid = null
         running = true
         scope.launch {
+            val pidJob = launch(Dispatchers.IO) {
+                var pid: Int? = null
+                var tries = 0
+                while (pid == null && tries < 100) {
+                    pid = runCatching { pidFile.readText().trim().toInt() }.getOrNull()
+                    if (pid == null) {
+                        Thread.sleep(20)
+                        tries++
+                    }
+                }
+                if (pid != null && currentProcess === proc) {
+                    withContext(Dispatchers.Main.immediate) { currentPid = pid }
+                }
+            }
             val outJob = launch(Dispatchers.IO) { pump(proc.inputStream) { appendTerm(it) } }
             val errJob = launch(Dispatchers.IO) { pump(proc.errorStream) { appendTerm(it) } }
             val code = withContext(Dispatchers.IO) { proc.waitFor() }
             outJob.join()
             errJob.join()
+            pidJob.join()
+            pidFile.delete()
             if (currentProcess === proc) {
                 currentProcess = null
+                currentPid = null
                 running = false
             }
             appendTerm("\n[退出码 $code]\n")
