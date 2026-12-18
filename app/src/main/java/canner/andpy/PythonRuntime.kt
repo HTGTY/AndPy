@@ -28,6 +28,15 @@ class PythonRuntime(private val context: Context) {
     val launcher = File(nativeLibDir, "libandpy_python.so")
 
     fun ensureInstalled() {
+        // A second Activity/composition can start while the first extraction is
+        // still running. Serialize installation so two coroutines never write
+        // the same python home concurrently.
+        synchronized(INSTALL_LOCK) {
+            ensureInstalledLocked()
+        }
+    }
+
+    private fun ensureInstalledLocked() {
         workspace.mkdirs()
 
         val marker = File(pythonHome, MARKER)
@@ -153,6 +162,7 @@ class PythonRuntime(private val context: Context) {
 
     companion object {
         private const val TAG = "AndPyRuntime"
+        private val INSTALL_LOCK = Any()
         private const val MARKER = ".andpy_runtime"
         const val RUNTIME_VERSION = "andpy-python-3.14.11-r2"
 

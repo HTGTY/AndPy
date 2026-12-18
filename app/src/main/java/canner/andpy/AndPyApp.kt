@@ -80,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
@@ -144,6 +145,9 @@ fun AndPyApp(runtime: PythonRuntime) {
             AppLog.log("boot", "runtime ready")
             ready = true
         } catch (t: Throwable) {
+            // Leaving the composition (e.g. Activity recreated while booting) is
+            // a normal cancellation, not a startup failure.
+            if (t is CancellationException) throw t
             AppLog.log("boot", "startup failed: ${t.stackTraceToString()}")
             error = t.stackTraceToString()
         }
