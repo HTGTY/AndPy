@@ -1,0 +1,17 @@
+# Gradle
+.gradle/
+.kotlin/
+build/
+**/build/
+local.properties
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+
+# Local tooling caches
+tools/stage/
+tools/web/
+tools/wheels/
+tools/runtime/

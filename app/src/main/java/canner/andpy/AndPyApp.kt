@@ -1,0 +1,676 @@
+package canner.andpy
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.util.Base64
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONTokener
+import java.io.InputStream
+import java.io.InputStreamReader
+
+private val EditorBg = Color(0xFF0E1116)
+private val TerminalBg = Color(0xFF080B10)
+
+private enum class AppScreen { EDITOR, TERMINAL }
+private enum class TerminalMode { LOCAL, TERMUX }
+
+private const val WELCOME_LOG =
+    "AndPy 终端\n" +
+        "本地模式：Android /system/bin/sh + 内置 Python 3.14 + pip\n" +
+        "示例：python main.py    pip install requests    ls -la\n\n"
+
+private class WebViewHolder {
+    var webView: WebView? = null
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AndPyApp(runtime: PythonRuntime) {
+    val context = LocalContext.current
+    var ready by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var attempt by remember { mutableStateOf(0) }
+
+    LaunchedEffect(attempt) {
+        ready = false
+        error = null
+        try {
+            withContext(Dispatchers.IO) { runtime.ensureInstalled() }
+            ready = true
+        } catch (t: Throwable) {
+            error = t.stackTraceToString()
+        }
+    }
+
+    when {
+        error != null -> BootstrapError(error!!) { attempt++ }
+        !ready -> Splash()
+        else -> MainScreen(runtime)
+    }
+}
+
+@Composable
+private fun Splash() {
+    Box(Modifier.fillMaxSize().background(EditorBg), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            CircularProgressIndicator(color = Color(0xFF7AA2F7))
+            Text("正在准备 Python 运行时…", color = Color(0xFFE6EDF3), fontSize = 16.sp)
+            Text("首次启动需要解压标准库，请稍候", color = Color(0xFF8B98A5), fontSize = 12.sp)
+        }
+    }
+}
+
+@Composable
+private fun BootstrapError(message: String, onRetry: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().background(EditorBg).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("AndPy 启动失败", color = Color(0xFFF7768E), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Text(
+            message,
+            color = Color(0xFFD6DEE8),
+            fontSize = 11.sp,
+            fontFamily = FontFamily.Monospace,
+            modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())
+        )
+        Button(onClick = onRetry, modifier = Modifier.fillMaxWidth()) { Text("重试") }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MainScreen(runtime: PythonRuntime) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val holder = remember { WebViewHolder() }
+
+    var screen by remember { mutableStateOf(AppScreen.EDITOR) }
+    var currentFile by remember { mutableStateOf(runtime.listFiles().firstOrNull() ?: "main.py") }
+    var files by remember { mutableStateOf(runtime.listFiles()) }
+    var loaded by remember { mutableStateOf(false) }
+    var showFiles by remember { mutableStateOf(false) }
+    var newFileName by remember { mutableStateOf("") }
+
+    var terminalLog by remember { mutableStateOf(WELCOME_LOG) }
+    var command by remember { mutableStateOf("") }
+    var terminalMode by remember { mutableStateOf(TerminalMode.LOCAL) }
+    var terminalCwd by remember { mutableStateOf(runtime.workspace) }
+    var running by remember { mutableStateOf(false) }
+    var currentProcess by remember { mutableStateOf<Process?>(null) }
+    var pendingTermux by remember { mutableStateOf(false) }
+    var showTermuxHelp by remember { mutableStateOf(false) }
+
+    fun toast(msg: String) {
+        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    fun appendTerm(text: String) {
+        val merged = terminalLog + text
+        terminalLog = if (merged.length > 250_000) merged.takeLast(250_000) else merged
+    }
+
+    fun readEditor(callback: (String) -> Unit) {
+        val wv = holder.webView
+        if (wv == null || !loaded) {
+            callback("")
+            return
+        }
+        wv.evaluateJavascript("AndPyEditor.getTextBase64()") { raw ->
+            callback(decodeEditorBase64(raw))
+        }
+    }
+
+    fun saveCurrent(then: (() -> Unit)? = null) {
+        val file = currentFile
+        readEditor { text ->
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching { runtime.writeFile(file, text) }
+                }
+                if (result.isFailure) {
+                    toast("保存失败: ${result.exceptionOrNull()?.message}")
+                } else {
+                    then?.invoke()
+                }
+            }
+        }
+    }
+
+    fun stopCurrent() {
+        if (pendingTermux) {
+            appendTerm("\nTermux 模式不支持从 AndPy 停止命令，请在 Termux 中结束。\n")
+            return
+        }
+        val proc = currentProcess
+        if (proc == null) {
+            appendTerm("\n当前没有正在运行的命令。\n")
+            return
+        }
+        appendTerm("\n正在停止…\n")
+        scope.launch(Dispatchers.IO) { ShellUtil.killTree(proc.pid().toInt()) }
+    }
+
+    fun runLocal(cmd: String) {
+        val trimmed = cmd.trim()
+        if (trimmed.isEmpty()) return
+        if (running) {
+            appendTerm("\n已有命令正在运行，请先停止或等待完成。\n")
+            return
+        }
+        if (trimmed == "clear" || trimmed == "cls") {
+            terminalLog = ""
+            return
+        }
+        if (trimmed == "cd" || trimmed.startsWith("cd ")) {
+            val raw = trimmed.removePrefix("cd").trim().trim('"', '\'')
+            val target = when {
+                raw.isEmpty() || raw == "~" -> runtime.workspace
+                raw.startsWith("/") -> java.io.File(raw)
+                else -> java.io.File(terminalCwd, raw)
+            }
+            val dir = runCatching { target.canonicalFile }.getOrDefault(target)
+            if (dir.isDirectory) {
+                terminalCwd = dir
+                appendTerm("\n${dir.absolutePath}\n")
+            } else {
+                appendTerm("\ncd: 不是目录: ${dir.absolutePath}\n")
+            }
+            return
+        }
+
+        appendTerm("\n$ $cmd\n")
+        val builder = ProcessBuilder("/system/bin/sh", "-c", cmd)
+        builder.directory(terminalCwd)
+        builder.environment().putAll(runtime.env())
+        val proc = try {
+            builder.start()
+        } catch (e: Exception) {
+            appendTerm("启动失败: ${e.message}\n")
+            return
+        }
+        currentProcess = proc
+        running = true
+        scope.launch {
+            val outJob = launch(Dispatchers.IO) { pump(proc.inputStream) { appendTerm(it) } }
+            val errJob = launch(Dispatchers.IO) { pump(proc.errorStream) { appendTerm(it) } }
+            val code = withContext(Dispatchers.IO) { proc.waitFor() }
+            outJob.join()
+            errJob.join()
+            if (currentProcess === proc) {
+                currentProcess = null
+                running = false
+            }
+            appendTerm("\n[退出码 $code]\n")
+        }
+    }
+
+    fun runTermux(cmd: String) {
+        if (running) {
+            appendTerm("\n已有命令正在运行，请先停止或等待完成。\n")
+            return
+        }
+        appendTerm("\n[Termux] $ $cmd\n")
+        val err = TermuxBridge.send(context, cmd)
+        if (err != null) {
+            appendTerm("发送失败：$err\n")
+            return
+        }
+        pendingTermux = true
+        running = true
+        appendTerm("[已发送到 Termux，命令结束后回传输出…]\n")
+    }
+
+    fun sendTerminal() {
+        val cmd = command.trim()
+        if (cmd.isEmpty() || running) return
+        command = ""
+        if (terminalMode == TerminalMode.LOCAL) runLocal(cmd) else runTermux(cmd)
+    }
+
+    fun openFile(name: String) {
+        if (name == currentFile) {
+            showFiles = false
+            return
+        }
+        saveCurrent {
+            currentFile = name
+            files = runtime.listFiles()
+            showFiles = false
+        }
+    }
+
+    fun createFile() {
+        val raw = newFileName.trim()
+        if (raw.isEmpty()) return
+        if (raw.contains('/') || raw.contains('\\') || raw.contains("..")) {
+            toast("文件名不能包含路径")
+            return
+        }
+        val name = if (raw.contains('.')) raw else "$raw.py"
+        saveCurrent {
+            val ok = runCatching { runtime.createFile(name) }.isSuccess
+            if (ok) {
+                newFileName = ""
+                currentFile = name
+                files = runtime.listFiles()
+                showFiles = false
+            } else {
+                toast("创建文件失败")
+            }
+        }
+    }
+
+    fun runCurrentFile() {
+        val file = currentFile
+        saveCurrent {
+            terminalMode = TerminalMode.LOCAL
+            terminalCwd = runtime.workspace
+            screen = AppScreen.TERMINAL
+            runLocal("python " + ShellUtil.quote(file))
+        }
+    }
+
+    fun switchScreen(target: AppScreen) {
+        if (target == screen) return
+        if (screen == AppScreen.EDITOR) {
+            saveCurrent { screen = target }
+        } else {
+            screen = target
+        }
+    }
+
+    // Load the current file into CodeMirror whenever the editor page becomes ready
+    // or the current file changes.
+    LaunchedEffect(loaded, currentFile, screen) {
+        if (screen == AppScreen.EDITOR && loaded) {
+            val text = withContext(Dispatchers.IO) {
+                runCatching { runtime.readFile(currentFile) }.getOrDefault("")
+            }
+            holder.webView?.evaluateJavascript(
+                "AndPyEditor.setTextBase64('${encodeEditorBase64(text)}')", null
+            )
+        }
+    }
+
+    // The WebView is recreated when returning from the terminal; reset its state.
+    LaunchedEffect(screen) {
+        if (screen != AppScreen.EDITOR) {
+            loaded = false
+            holder.webView = null
+        }
+    }
+
+    // Results from Termux have no streaming channel; they arrive when the command ends.
+    LaunchedEffect(Unit) {
+        TermuxBridge.results.collect { r ->
+            if (!pendingTermux) return@collect
+            pendingTermux = false
+            running = false
+            val sb = StringBuilder()
+            if (r.stdout.isNotEmpty()) sb.append(r.stdout)
+            if (r.stderr.isNotEmpty()) sb.append(r.stderr)
+            if (r.errorCode != -1) {
+                sb.append("\n[Termux 错误 ${r.errorCode}] ${r.errorMessage}\n")
+            } else if (r.errorMessage.isNotEmpty()) {
+                sb.append("\n${r.errorMessage}\n")
+            }
+            sb.append("\n[退出码 ${r.exitCode}]\n")
+            appendTerm(sb.toString())
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    if (screen == AppScreen.EDITOR) {
+                        Column {
+                            Text("AndPy", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                            Text(
+                                currentFile,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    } else {
+                        Column {
+                            Text("终端", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                            Text(
+                                if (terminalMode == TerminalMode.LOCAL) "本地环境" else "Termux 环境",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                },
+                actions = {
+                    if (screen == AppScreen.EDITOR) {
+                        TextButton(onClick = { showFiles = true }) { Text("文件") }
+                        TextButton(onClick = {
+                            saveCurrent { toast("已保存 $currentFile") }
+                        }) { Text("保存") }
+                        IconButton(onClick = { runCurrentFile() }) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = "运行")
+                        }
+                    } else {
+                        TextButton(onClick = { terminalLog = "" }) { Text("清空") }
+                        TextButton(onClick = { showTermuxHelp = true }) { Text("说明") }
+                    }
+                }
+            )
+        },
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = screen == AppScreen.EDITOR,
+                    onClick = { switchScreen(AppScreen.EDITOR) },
+                    icon = { Icon(Icons.Default.Edit, contentDescription = "编辑器") },
+                    label = { Text("编辑器") }
+                )
+                NavigationBarItem(
+                    selected = screen == AppScreen.TERMINAL,
+                    onClick = { switchScreen(AppScreen.TERMINAL) },
+                    icon = { Text(">_", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold) },
+                    label = { Text("终端") }
+                )
+            }
+        }
+    ) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding).background(EditorBg)) {
+            when (screen) {
+                AppScreen.EDITOR -> {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            WebView(ctx).apply {
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                settings.allowFileAccess = true
+                                settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                                settings.builtInZoomControls = false
+                                settings.displayZoomControls = false
+                                setBackgroundColor(android.graphics.Color.parseColor("#0E1116"))
+                                webViewClient = object : WebViewClient() {
+                                    override fun onPageFinished(view: WebView?, url: String?) {
+                                        super.onPageFinished(view, url)
+                                        loaded = true
+                                    }
+                                }
+                                holder.webView = this
+                                loadUrl("file:///android_asset/editor/index.html")
+                            }
+                        },
+                        update = { wv -> holder.webView = wv }
+                    )
+                }
+
+                AppScreen.TERMINAL -> {
+                    Column(
+                        Modifier.fillMaxSize().imePadding()
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (terminalMode == TerminalMode.LOCAL) {
+                                Button(onClick = { if (!running) terminalMode = TerminalMode.LOCAL }) { Text("内置") }
+                                OutlinedButton(onClick = { if (!running) terminalMode = TerminalMode.TERMUX }) { Text("Termux") }
+                            } else {
+                                OutlinedButton(onClick = { if (!running) terminalMode = TerminalMode.LOCAL }) { Text("内置") }
+                                Button(onClick = { if (!running) terminalMode = TerminalMode.TERMUX }) { Text("Termux") }
+                            }
+                            if (running) {
+                                Text("运行中…", color = Color(0xFFE0AF68), fontSize = 12.sp)
+                            }
+                        }
+
+                        if (terminalMode == TerminalMode.TERMUX) {
+                            Text(
+                                "命令级桥接：需要 Termux ≥ 0.109、allow-external-apps=true 和 RUN_COMMAND 权限",
+                                color = Color(0xFF8B98A5),
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(horizontal = 14.dp)
+                            )
+                        }
+
+                        val scroll = rememberScrollState()
+                        LaunchedEffect(terminalLog, scroll.maxValue) {
+                            scroll.scrollTo(scroll.maxValue)
+                        }
+                        Box(
+                            Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
+                                .background(TerminalBg, RoundedCornerShape(10.dp))
+                        ) {
+                            SelectionContainer {
+                                Text(
+                                    terminalLog,
+                                    color = Color(0xFFD6DEE8),
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    modifier = Modifier.fillMaxSize().verticalScroll(scroll).padding(10.dp)
+                                )
+                            }
+                        }
+
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = command,
+                                onValueChange = { command = it },
+                                modifier = Modifier.weight(1f),
+                                singleLine = true,
+                                placeholder = { Text("输入命令…", fontSize = 13.sp) },
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 13.sp
+                                ),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardActions = KeyboardActions(onSend = { sendTerminal() })
+                            )
+                            if (running) {
+                                OutlinedButton(onClick = { stopCurrent() }) { Text("停止") }
+                            } else {
+                                Button(onClick = { sendTerminal() }, enabled = command.isNotBlank()) { Text("发送") }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (showFiles) {
+                AlertDialog(
+                    onDismissRequest = { showFiles = false },
+                    title = { Text("文件") },
+                    text = {
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(
+                                    value = newFileName,
+                                    onValueChange = { newFileName = it },
+                                    modifier = Modifier.weight(1f),
+                                    singleLine = true,
+                                    placeholder = { Text("新文件名", fontSize = 12.sp) },
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                TextButton(onClick = { createFile() }, enabled = newFileName.isNotBlank()) {
+                                    Text("新建")
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            LazyColumn(Modifier.heightIn(max = 280.dp)) {
+                                items(files) { name ->
+                                    Row(
+                                        Modifier.fillMaxWidth().clickable { openFile(name) }
+                                            .padding(vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            if (name == currentFile) "● $name" else name,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            fontSize = 14.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showFiles = false }) { Text("关闭") }
+                    }
+                )
+            }
+
+            if (showTermuxHelp) {
+                AlertDialog(
+                    onDismissRequest = { showTermuxHelp = false },
+                    title = { Text("连接 Termux") },
+                    text = {
+                        Column(Modifier.verticalScroll(rememberScrollState())) {
+                            Text(
+                                "1. 安装 Termux（建议 F-Droid 版，版本 ≥ 0.109）。\n\n" +
+                                    "2. 在 Termux 中执行：\n" +
+                                    "mkdir -p ~/.termux && echo 'allow-external-apps=true' >> ~/.termux/termux.properties && termux-reload-settings\n\n" +
+                                    "3. 系统设置 → 应用 → AndPy → 权限 → 授予“在 Termux 环境中运行命令”。\n\n" +
+                                    "4. 在 AndPy 切到 Termux 模式后输入命令。\n\n" +
+                                    "注意：输出在命令结束后一次性回传；vim/top 等交互式程序请直接在 Termux 中运行。",
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            val launch = context.packageManager.getLaunchIntentForPackage("com.termux")
+                            if (launch != null) {
+                                context.startActivity(launch)
+                            } else {
+                                toast("未安装 Termux")
+                            }
+                        }) { Text("打开 Termux") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showTermuxHelp = false }) { Text("关闭") }
+                    }
+                )
+            }
+        }
+    }
+}
+
+private suspend fun pump(input: InputStream, emit: (String) -> Unit) {
+    try {
+        InputStreamReader(input, Charsets.UTF_8).use { reader ->
+            val buf = CharArray(2048)
+            while (true) {
+                val n = reader.read(buf)
+                if (n < 0) break
+                if (n > 0) {
+                    withContext(Dispatchers.Main.immediate) {
+                        emit(String(buf, 0, n))
+                    }
+                }
+            }
+        }
+    } catch (_: Exception) {
+        // The process was killed or the pipe closed.
+    }
+}
+
+private fun encodeEditorBase64(text: String): String =
+    Base64.encodeToString(text.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+
+private fun decodeEditorBase64(jsResult: String?): String {
+    if (jsResult == null || jsResult == "null") return ""
+    return try {
+        val value = JSONTokener(jsResult).nextValue()
+        if (value is String) {
+            String(Base64.decode(value, Base64.DEFAULT), Charsets.UTF_8)
+        } else {
+            ""
+        }
+    } catch (_: Exception) {
+        ""
+    }
+}

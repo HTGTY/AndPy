@@ -1,0 +1,119 @@
+# AndPy
+
+Android 上的轻量 Python 编辑器 + 终端。**不依赖 proot**，APK 内置独立 CPython，
+终端里可以直接使用 `sh`、`python`、`pip`，并可选连接 Termux 环境。
+
+- 包名：`canner.andpy`
+- 最低 Android：8.0（API 26），首期只打包 `arm64-v8a`
+- 当前阶段：**运行内核验证 + 可安装原型**（编辑器 / 文件 / 运行 / 本地终端 / Termux 命令桥接）
+
+## 已实现
+
+- 内置 Python 3.14.11（CPython 官方 Android 嵌入包，裁剪版标准库）
+- `python` / `python3` / `pip` / `pip3` 命令（应用内 PATH 可直接调用）
+- 编辑器：CodeMirror 6 风格界面（实际使用 CodeMirror 5.65.18）+ Python 语法高亮
+- 文件：应用私有工作区，支持新建、打开、保存
+- 运行：保存当前文件后在终端执行 `python main.py`
+- 本地终端：命令输入 + 实时输出，可停止进程（结束整棵进程树）
+- Termux 模式：通过 `RUN_COMMAND` 把命令发给 Termux，命令结束后回传 stdout/stderr/退出码
+- 内置 pip 已预装，默认使用清华 PyPI 镜像（可在 `assets/python/pip.conf` 修改）
+
+## APK 里装了什么
+
+| 内容 | 位置 |
+|---|---|
+| launcher `libandpy_python.so` | `jniLibs/arm64-v8a` |
+| `libpython3.14.so`、ssl/crypto/sqlite 依赖 | `jniLibs/arm64-v8a` |
+| 裁剪标准库、`lib-dynload`、pip、证书、pip.conf | `assets/python` |
+| 编辑器（CodeMirror + Python mode） | `assets/editor` |
+
+启动时把 `assets/python` 解压到 `filesDir/python`，并在 `filesDir/bin` 创建指向
+`nativeLibraryDir/libandpy_python.so` 的软链接。Android 10+ 不允许执行应用数据目录里的文件，
+所以真正的可执行文件放在 APK 运行库目录中。
+
+## 体积
+
+- 运行时相关资产：APK 内约 15 MB（压缩后）
+- 首次解压：约 35–45 MB（可用磁盘）
+- 整个 APK 预计 25 MB 左右（arm64 单架构）
+
+## 构建（推荐 GitHub Actions）
+
+仓库自带 `.github/workflows/android.yml`：
+
+1. push 到 `main` / `master`，或在 Actions 页面手动运行 `Build AndPy APK`。
+2. 构建成功后，在对应运行页面的 **Artifacts** 下载 `AndPy-debug-apk`（zip，解压得到 `app-debug.apk`）。
+3. 传到手机安装，允许“安装未知应用”。
+
+本地构建（可选）：需要 JDK 17+、Android SDK 35、Gradle 8.7。
+`aarch64` 主机上还要把 `android.aapt2FromMavenOverride` 指向 SDK 自带的 aarch64 aapt2
+（见 `ANDROID-TOOLCHAIN.md`）。手机内存小，**不建议在本机跑完整 Gradle 构建**。
+
+## 使用
+
+- 编辑器顶栏：`文件` / `保存` / ▶ 运行。运行会保存文件并切到终端。
+- 终端顶栏：`清空` / `说明`，下方切换 `内置` / `Termux` 模式。
+- 本地终端示例：
+  - `python main.py`
+  - `pip install requests`
+  - `ls -la`、`cat main.py`、`pwd`
+  - `cd` 可在应用工作区内切换目录
+- 运行 Python 时已设置 `PYTHONUNBUFFERED=1`，输出是实时的。
+
+### pip 限制（重要）
+
+Android 不是标准 PyPI 平台：
+
+- ✅ 纯 Python 包（requests、flask、sqlite 相关纯 Python 包等）通常可装可用
+- ⚠️ 带 C 扩展的包（numpy、pandas、cryptography 等）一般没有 Android wheel，`pip install` 会失败
+- 需要这类包时，请使用 Termux 模式或预置专用 wheel；后续可以评估内置常用 C 扩展
+- 不建议在应用内使用 `venv`（Android 上 `os.fork` 等能力受限）
+
+### 连接 Termux（可选）
+
+需要 Termux ≥ 0.109，并且：
+
+1. Termux 中执行：
+   ```sh
+   mkdir -p ~/.termux
+   echo 'allow-external-apps=true' >> ~/.termux/termux.properties
+   termux-reload-settings
+   ```
+2. 系统设置 → 应用 → AndPy → 权限，授予“在 Termux 环境中运行命令”。
+3. AndPy 终端切到 `Termux` 模式。
+
+注意：Termux 模式是**命令级桥接**，输出在命令结束后一次性回传，不是流式；
+vim/top 等交互式程序请直接在 Termux 里运行。Termux 可以用 `python`、`pip`、`pkg`。
+
+## 项目结构
+
+```
+app/src/main/
+  java/canner/andpy/
+    MainActivity.kt        Compose 入口
+    AndPyApp.kt            编辑器/终端界面与交互
+    PythonRuntime.kt       解压运行时、环境变量、文件操作
+    ShellUtil.kt           进程树清理、shell 引号
+    TermuxBridge.kt        RUN_COMMAND 桥接与结果接收
+  assets/editor/           CodeMirror 5 + Python mode
+  assets/python/           裁剪标准库 + pip + 证书 + pip.conf
+  jniLibs/arm64-v8a/       launcher + libpython + ssl/crypto/sqlite
+tools/launcher/            launcher C 源码与构建脚本
+.github/workflows/android.yml
+```
+
+## 运行时来源
+
+- Python 3.14.11 官方 Android 嵌入包（python.org）
+- pip 26.3.1（PyPI）
+- CodeMirror 5.65.18（MIT）
+- launcher：`tools/launcher/andpy_python.c`，将官方 `libpython` 包装成 `python` 命令；
+  argv[0] 以 `pip` 开头时自动执行 `-m pip`
+
+## 已知问题 / 下一步
+
+- 还没在真机上验证内置运行时的完整链路（启动、pip 联网）——需要用 GitHub 编出的 APK 实测
+- 终端目前是“命令输入 + 实时输出”，不是完整 PTY；如需 vim/top 交互可后续加 PTY
+- 文件管理暂只支持应用工作区；后续加 SAF 导入/导出、多标签、撤销增强
+- 首次启动解压标准库需几秒，可后续优化为 zipimport/预编译
+- Termux 结果回传依赖 Termux ≥ 0.109；尚未在真机验证
