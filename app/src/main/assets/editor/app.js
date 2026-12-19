@@ -21590,12 +21590,8 @@
         var items = [
           { kind: "command", value: "undo", label: "\u21B6", title: "\u64A4\u9500" },
           { kind: "command", value: "redo", label: "\u21B7", title: "\u91CD\u505A" },
-          { kind: "command", value: "insertTab", label: "Tab", title: "\u7F29\u8FDB" },
-          { kind: "command", value: "indentLess", label: "\u21E4", title: "\u53CD\u7F29\u8FDB" },
+          { kind: "command", value: "insertTab", label: "Tab", title: "\u63D2\u5165 Tab" },
           { kind: "command", value: "indentMore", label: "\u21E5", title: "\u7F29\u8FDB" },
-          { kind: "font", value: "-1", label: "A-", title: "\u7F29\u5C0F\u5B57\u53F7" },
-          { kind: "font", value: "+1", label: "A+", title: "\u653E\u5927\u5B57\u53F7" },
-          { kind: "insert", value: ":", label: ":" },
           { kind: "insert", value: "(", label: "(" },
           { kind: "insert", value: ")", label: ")" },
           { kind: "insert", value: "[", label: "[" },
@@ -21605,35 +21601,19 @@
           { kind: "insert", value: '"', label: '"' },
           { kind: "insert", value: "'", label: "'" },
           { kind: "insert", value: "=", label: "=" },
-          { kind: "insert", value: "==", label: "==" },
+          { kind: "insert", value: "#", label: "#" },
           { kind: "insert", value: "+", label: "+" },
           { kind: "insert", value: "-", label: "-" },
           { kind: "insert", value: "*", label: "*" },
           { kind: "insert", value: "/", label: "/" },
-          { kind: "insert", value: "%", label: "%" },
-          { kind: "insert", value: "#", label: "#" },
-          { kind: "insert", value: "_", label: "_" },
-          { kind: "insert", value: ",", label: "," },
-          { kind: "insert", value: ".", label: "." },
-          { kind: "insert", value: "<", label: "<" },
-          { kind: "insert", value: ">", label: ">" },
-          { kind: "insert", value: "!", label: "!" },
           { kind: "insert", value: "&", label: "&" },
-          { kind: "insert", value: "|", label: "|" },
-          { kind: "insert", value: "~", label: "~" },
-          { kind: "insert", value: "^", label: "^" },
-          { kind: "insert", value: "->", label: "->" },
-          { kind: "insert", value: "!=", label: "!=" },
-          { kind: "insert", value: "+=", label: "+=" },
-          { kind: "insert", value: "-=", label: "-=" },
-          { kind: "insert", value: "**", label: "**" },
-          { kind: "insert", value: "//", label: "//" }
+          { kind: "insert", value: "<", label: "<" },
+          { kind: "insert", value: ">", label: ">" }
         ];
         var commands = {
           undo,
           redo,
           insertTab,
-          indentLess,
           indentMore
         };
         items.forEach(function(item) {

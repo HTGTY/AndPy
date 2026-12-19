@@ -17,7 +17,6 @@ import {
   undo,
   redo,
   indentMore,
-  indentLess,
   insertTab
 } from "@codemirror/commands";
 import { python } from "@codemirror/lang-python";
@@ -254,12 +253,8 @@ import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
       var items = [
         { kind: "command", value: "undo", label: "↶", title: "撤销" },
         { kind: "command", value: "redo", label: "↷", title: "重做" },
-        { kind: "command", value: "insertTab", label: "Tab", title: "缩进" },
-        { kind: "command", value: "indentLess", label: "⇤", title: "反缩进" },
+        { kind: "command", value: "insertTab", label: "Tab", title: "插入 Tab" },
         { kind: "command", value: "indentMore", label: "⇥", title: "缩进" },
-        { kind: "font", value: "-1", label: "A-", title: "缩小字号" },
-        { kind: "font", value: "+1", label: "A+", title: "放大字号" },
-        { kind: "insert", value: ":", label: ":" },
         { kind: "insert", value: "(", label: "(" },
         { kind: "insert", value: ")", label: ")" },
         { kind: "insert", value: "[", label: "[" },
@@ -269,36 +264,20 @@ import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
         { kind: "insert", value: "\"", label: "\"" },
         { kind: "insert", value: "'", label: "'" },
         { kind: "insert", value: "=", label: "=" },
-        { kind: "insert", value: "==", label: "==" },
+        { kind: "insert", value: "#", label: "#" },
         { kind: "insert", value: "+", label: "+" },
         { kind: "insert", value: "-", label: "-" },
         { kind: "insert", value: "*", label: "*" },
         { kind: "insert", value: "/", label: "/" },
-        { kind: "insert", value: "%", label: "%" },
-        { kind: "insert", value: "#", label: "#" },
-        { kind: "insert", value: "_", label: "_" },
-        { kind: "insert", value: ",", label: "," },
-        { kind: "insert", value: ".", label: "." },
-        { kind: "insert", value: "<", label: "<" },
-        { kind: "insert", value: ">", label: ">" },
-        { kind: "insert", value: "!", label: "!" },
         { kind: "insert", value: "&", label: "&" },
-        { kind: "insert", value: "|", label: "|" },
-        { kind: "insert", value: "~", label: "~" },
-        { kind: "insert", value: "^", label: "^" },
-        { kind: "insert", value: "->", label: "->" },
-        { kind: "insert", value: "!=", label: "!=" },
-        { kind: "insert", value: "+=", label: "+=" },
-        { kind: "insert", value: "-=", label: "-=" },
-        { kind: "insert", value: "**", label: "**" },
-        { kind: "insert", value: "//", label: "//" }
+        { kind: "insert", value: "<", label: "<" },
+        { kind: "insert", value: ">", label: ">" }
       ];
 
       var commands = {
         undo: undo,
         redo: redo,
         insertTab: insertTab,
-        indentLess: indentLess,
         indentMore: indentMore
       };
 
