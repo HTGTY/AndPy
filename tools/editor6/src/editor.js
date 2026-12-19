@@ -103,7 +103,9 @@ import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
           borderRight: "1px solid #1B2230"
         },
         ".cm-lineNumbers .cm-gutterElement": {
-          padding: "0 8px 0 6px"
+          padding: "0 8px 0 6px",
+          fontSize: "var(--andpy-font-size, 14px)",
+          lineHeight: "1.55"
         },
         ".cm-activeLine": {
           backgroundColor: "#182233",
@@ -864,19 +866,44 @@ import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
     });
 
     // Pinch-to-zoom for the editor font, instead of zooming the whole WebView.
-    // For large documents CodeMirror re-measures every line when the font
-    // changes, so only apply the font during the gesture via CSS (cheap) and
-    // trigger the full re-measure/redraw when the gesture ends.
+    // During the gesture we only apply a GPU transform (scale) to the editor
+    // element: this is smooth even for very large files, and the line-number
+    // gutter scales together with the text so numbers never overlap. When the
+    // gesture ends we commit the new font size and re-measure once.
     var pinchStartDistance = 0;
     var pinchStartFont = currentFont;
+    var pinchPreviewScale = 1;
     var pinchPendingSize = null;
     var pinchFrame = 0;
     var pinchLastPersist = 0;
+    var pinchTargetEl = null;
 
+    function pinchTarget() {
+      return view && view.dom ? view.dom : null;
+    }
+    function setPinchPreview(scale) {
+      pinchPreviewScale = scale;
+      var el = pinchTargetEl || pinchTarget();
+      if (!el) return;
+      el.style.transformOrigin = "0 0";
+      el.style.transform = "scale(" + scale + ")";
+      el.style.willChange = "transform";
+    }
+    function clearPinchPreview() {
+      var el = pinchTargetEl || pinchTarget();
+      if (el) {
+        el.style.transform = "";
+        el.style.willChange = "";
+      }
+      pinchPreviewScale = 1;
+      pinchTargetEl = null;
+    }
     function flushPinch() {
       pinchFrame = 0;
       if (pinchPendingSize == null) return;
-      applyFontFast(pinchPendingSize);
+      var size = Math.max(10, Math.min(30, pinchPendingSize));
+      // Preview scale is relative to the current committed font size.
+      setPinchPreview(size / currentFont);
       pinchPendingSize = null;
     }
 
@@ -893,6 +920,7 @@ import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
           if (e.touches.length === 2) {
             pinchStartDistance = touchDistance(e.touches);
             pinchStartFont = currentFont;
+            pinchTargetEl = pinchTarget();
             e.preventDefault();
           }
         },
@@ -908,10 +936,10 @@ import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
               if (!pinchFrame) {
                 pinchFrame = requestAnimationFrame(flushPinch);
               }
+              // Persist occasionally; final value persisted on touchend.
               var now = Date.now();
-              if (now - pinchLastPersist > 150) {
+              if (now - pinchLastPersist > 300) {
                 pinchLastPersist = now;
-                try { localStorage.setItem("andpy.fontSize", String(currentFont)); } catch (e2) {}
               }
             }
             e.preventDefault();
@@ -922,19 +950,19 @@ import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
       app.addEventListener(
         "touchend",
         function (e) {
-          if (e.touches.length < 2) {
+          if (e.touches.length < 2 && pinchStartDistance > 0) {
             pinchStartDistance = 0;
             if (pinchFrame) {
               cancelAnimationFrame(pinchFrame);
               pinchFrame = 0;
             }
-            if (pinchPendingSize != null) {
-              currentFont = Math.max(10, Math.min(30, pinchPendingSize));
-              pinchPendingSize = null;
-              document.documentElement.style.setProperty("--andpy-font-size", currentFont + "px");
-            }
+            var finalSize = pinchPendingSize != null ? pinchPendingSize : currentFont * pinchPreviewScale;
+            pinchPendingSize = null;
+            clearPinchPreview();
+            currentFont = Math.max(10, Math.min(30, finalSize));
+            document.documentElement.style.setProperty("--andpy-font-size", currentFont + "px");
             try { localStorage.setItem("andpy.fontSize", String(currentFont)); } catch (e2) {}
-            // Full re-measure only once, after the gesture ends.
+            // Full re-measure once, after the gesture ends.
             try { view.requestMeasure(); } catch (e2) { /* ignore */ }
           }
         },
@@ -943,10 +971,13 @@ import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
       app.addEventListener(
         "touchcancel",
         function () {
-          pinchStartDistance = 0;
-          if (pinchFrame) { cancelAnimationFrame(pinchFrame); pinchFrame = 0; }
-          pinchPendingSize = null;
-          try { view.requestMeasure(); } catch (e2) { /* ignore */ }
+          if (pinchStartDistance > 0) {
+            pinchStartDistance = 0;
+            if (pinchFrame) { cancelAnimationFrame(pinchFrame); pinchFrame = 0; }
+            pinchPendingSize = null;
+            clearPinchPreview();
+            try { view.requestMeasure(); } catch (e2) { /* ignore */ }
+          }
         },
         { capture: true }
       );

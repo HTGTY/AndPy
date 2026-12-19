@@ -23490,10 +23490,28 @@
           fitScheduled = false;
           fitToWindow();
         });
+      }, pinchTarget = function() {
+        return view && view.dom ? view.dom : null;
+      }, setPinchPreview = function(scale) {
+        pinchPreviewScale = scale;
+        var el = pinchTargetEl || pinchTarget();
+        if (!el) return;
+        el.style.transformOrigin = "0 0";
+        el.style.transform = "scale(" + scale + ")";
+        el.style.willChange = "transform";
+      }, clearPinchPreview = function() {
+        var el = pinchTargetEl || pinchTarget();
+        if (el) {
+          el.style.transform = "";
+          el.style.willChange = "";
+        }
+        pinchPreviewScale = 1;
+        pinchTargetEl = null;
       }, flushPinch = function() {
         pinchFrame = 0;
         if (pinchPendingSize == null) return;
-        applyFontFast(pinchPendingSize);
+        var size = Math.max(10, Math.min(30, pinchPendingSize));
+        setPinchPreview(size / currentFont);
         pinchPendingSize = null;
       }, touchDistance = function(touches) {
         var dx = touches[0].clientX - touches[1].clientX;
@@ -23700,7 +23718,9 @@
             borderRight: "1px solid #1B2230"
           },
           ".cm-lineNumbers .cm-gutterElement": {
-            padding: "0 8px 0 6px"
+            padding: "0 8px 0 6px",
+            fontSize: "var(--andpy-font-size, 14px)",
+            lineHeight: "1.55"
           },
           ".cm-activeLine": {
             backgroundColor: "#182233",
@@ -24005,9 +24025,11 @@
       });
       var pinchStartDistance = 0;
       var pinchStartFont = currentFont;
+      var pinchPreviewScale = 1;
       var pinchPendingSize = null;
       var pinchFrame = 0;
       var pinchLastPersist = 0;
+      var pinchTargetEl = null;
       if (app) {
         app.addEventListener(
           "touchstart",
@@ -24015,6 +24037,7 @@
             if (e.touches.length === 2) {
               pinchStartDistance = touchDistance(e.touches);
               pinchStartFont = currentFont;
+              pinchTargetEl = pinchTarget();
               e.preventDefault();
             }
           },
@@ -24031,12 +24054,8 @@
                   pinchFrame = requestAnimationFrame(flushPinch);
                 }
                 var now = Date.now();
-                if (now - pinchLastPersist > 150) {
+                if (now - pinchLastPersist > 300) {
                   pinchLastPersist = now;
-                  try {
-                    localStorage.setItem("andpy.fontSize", String(currentFont));
-                  } catch (e2) {
-                  }
                 }
               }
               e.preventDefault();
@@ -24047,17 +24066,17 @@
         app.addEventListener(
           "touchend",
           function(e) {
-            if (e.touches.length < 2) {
+            if (e.touches.length < 2 && pinchStartDistance > 0) {
               pinchStartDistance = 0;
               if (pinchFrame) {
                 cancelAnimationFrame(pinchFrame);
                 pinchFrame = 0;
               }
-              if (pinchPendingSize != null) {
-                currentFont = Math.max(10, Math.min(30, pinchPendingSize));
-                pinchPendingSize = null;
-                document.documentElement.style.setProperty("--andpy-font-size", currentFont + "px");
-              }
+              var finalSize = pinchPendingSize != null ? pinchPendingSize : currentFont * pinchPreviewScale;
+              pinchPendingSize = null;
+              clearPinchPreview();
+              currentFont = Math.max(10, Math.min(30, finalSize));
+              document.documentElement.style.setProperty("--andpy-font-size", currentFont + "px");
               try {
                 localStorage.setItem("andpy.fontSize", String(currentFont));
               } catch (e2) {
@@ -24073,15 +24092,18 @@
         app.addEventListener(
           "touchcancel",
           function() {
-            pinchStartDistance = 0;
-            if (pinchFrame) {
-              cancelAnimationFrame(pinchFrame);
-              pinchFrame = 0;
-            }
-            pinchPendingSize = null;
-            try {
-              view.requestMeasure();
-            } catch (e2) {
+            if (pinchStartDistance > 0) {
+              pinchStartDistance = 0;
+              if (pinchFrame) {
+                cancelAnimationFrame(pinchFrame);
+                pinchFrame = 0;
+              }
+              pinchPendingSize = null;
+              clearPinchPreview();
+              try {
+                view.requestMeasure();
+              } catch (e2) {
+              }
             }
           },
           { capture: true }
