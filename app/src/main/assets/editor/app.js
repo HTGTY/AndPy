@@ -23456,6 +23456,9 @@
           document.documentElement.classList.toggle("andpy-hide-spaces", !showSpaces);
         } catch (e) {
         }
+      }, applyFontFast = function(size) {
+        currentFont = Math.max(10, Math.min(30, size));
+        document.documentElement.style.setProperty("--andpy-font-size", currentFont + "px");
       }, applyFont = function(size, persist) {
         currentFont = Math.max(10, Math.min(30, size));
         document.documentElement.style.setProperty("--andpy-font-size", currentFont + "px");
@@ -23487,6 +23490,11 @@
           fitScheduled = false;
           fitToWindow();
         });
+      }, flushPinch = function() {
+        pinchFrame = 0;
+        if (pinchPendingSize == null) return;
+        applyFontFast(pinchPendingSize);
+        pinchPendingSize = null;
       }, touchDistance = function(touches) {
         var dx = touches[0].clientX - touches[1].clientX;
         var dy = touches[0].clientY - touches[1].clientY;
@@ -23901,6 +23909,51 @@
         if (savedWrap === "false") wrapLines = false;
       } catch (e) {
       }
+      var lastTypingTime = 0;
+      var andpyScrollHandler = function(cm, range, target) {
+        if (wrapLines) return false;
+        try {
+          var scroller = cm.scrollDOM;
+          if (Date.now() - lastTypingTime > 150) return false;
+          var rect = cm.coordsAtPos(range.head, range.assoc || (range.head > range.anchor ? -1 : 1));
+          if (!rect) return false;
+          var boundary = scroller.getBoundingClientRect();
+          var marginX = 12;
+          var marginY = 16;
+          var left = scroller.scrollLeft;
+          var top2 = scroller.scrollTop;
+          if (rect.left < boundary.left + marginX) {
+            scroller.scrollLeft = left + (rect.left - boundary.left - marginX);
+          } else if (rect.right > boundary.right - marginX) {
+            scroller.scrollLeft = left + (rect.right - boundary.right + marginX);
+          }
+          if (rect.top < boundary.top + marginY) {
+            scroller.scrollTop = top2 + (rect.top - boundary.top - marginY);
+          } else if (rect.bottom > boundary.bottom - marginY) {
+            scroller.scrollTop = top2 + (rect.bottom - boundary.bottom + marginY);
+          }
+          return true;
+        } catch (e) {
+          return false;
+        }
+      };
+      var selectionScrollGuard = EditorView.updateListener.of(function(update) {
+        if (update.docChanged) lastTypingTime = Date.now();
+        if (wrapLines) return;
+        if (!update.selectionSet) return;
+        if (update.docChanged) return;
+        try {
+          var scroller = update.view.scrollDOM;
+          var lockedLeft = scroller.scrollLeft;
+          var applyLock = function() {
+            if (wrapLines) return;
+            if (scroller.scrollLeft !== lockedLeft) scroller.scrollLeft = lockedLeft;
+          };
+          requestAnimationFrame(applyLock);
+          setTimeout(applyLock, 30);
+        } catch (e) {
+        }
+      });
       var extensions = [
         lineNumbers(),
         highlightActiveLineGutter(),
@@ -23936,6 +23989,8 @@
           }, shift: indentLess }
         ]),
         androidCaretGuard,
+        selectionScrollGuard,
+        EditorView.scrollHandler.of(andpyScrollHandler),
         andpyTheme
       ];
       view = new EditorView({
@@ -23950,6 +24005,9 @@
       });
       var pinchStartDistance = 0;
       var pinchStartFont = currentFont;
+      var pinchPendingSize = null;
+      var pinchFrame = 0;
+      var pinchLastPersist = 0;
       if (app) {
         app.addEventListener(
           "touchstart",
@@ -23968,7 +24026,18 @@
             if (e.touches.length === 2 && pinchStartDistance > 0) {
               var d = touchDistance(e.touches);
               if (d > 0) {
-                applyFont(pinchStartFont * d / pinchStartDistance, true);
+                pinchPendingSize = pinchStartFont * d / pinchStartDistance;
+                if (!pinchFrame) {
+                  pinchFrame = requestAnimationFrame(flushPinch);
+                }
+                var now = Date.now();
+                if (now - pinchLastPersist > 150) {
+                  pinchLastPersist = now;
+                  try {
+                    localStorage.setItem("andpy.fontSize", String(currentFont));
+                  } catch (e2) {
+                  }
+                }
               }
               e.preventDefault();
             }
@@ -23978,7 +24047,26 @@
         app.addEventListener(
           "touchend",
           function(e) {
-            if (e.touches.length < 2) pinchStartDistance = 0;
+            if (e.touches.length < 2) {
+              pinchStartDistance = 0;
+              if (pinchFrame) {
+                cancelAnimationFrame(pinchFrame);
+                pinchFrame = 0;
+              }
+              if (pinchPendingSize != null) {
+                currentFont = Math.max(10, Math.min(30, pinchPendingSize));
+                pinchPendingSize = null;
+                document.documentElement.style.setProperty("--andpy-font-size", currentFont + "px");
+              }
+              try {
+                localStorage.setItem("andpy.fontSize", String(currentFont));
+              } catch (e2) {
+              }
+              try {
+                view.requestMeasure();
+              } catch (e2) {
+              }
+            }
           },
           { capture: true }
         );
@@ -23986,6 +24074,15 @@
           "touchcancel",
           function() {
             pinchStartDistance = 0;
+            if (pinchFrame) {
+              cancelAnimationFrame(pinchFrame);
+              pinchFrame = 0;
+            }
+            pinchPendingSize = null;
+            try {
+              view.requestMeasure();
+            } catch (e2) {
+            }
           },
           { capture: true }
         );
