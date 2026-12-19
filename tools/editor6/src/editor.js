@@ -1,0 +1,456 @@
+import { EditorState } from "@codemirror/state";
+import {
+  EditorView,
+  keymap,
+  lineNumbers,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  drawSelection,
+  dropCursor,
+  highlightSpecialChars
+} from "@codemirror/view";
+import {
+  defaultKeymap,
+  history,
+  historyKeymap,
+  indentWithTab,
+  undo,
+  redo,
+  indentMore,
+  indentLess,
+  insertTab
+} from "@codemirror/commands";
+import { python } from "@codemirror/lang-python";
+import { bracketMatching, indentUnit, syntaxHighlighting } from "@codemirror/language";
+import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
+import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
+
+(function () {
+  "use strict";
+
+  function report(message) {
+    try {
+      if (window.AndPyHost && window.AndPyHost.error) {
+        window.AndPyHost.error(String(message));
+      }
+    } catch (e) {
+      // ignore
+    }
+  }
+
+  function encode(text) {
+    return btoa(unescape(encodeURIComponent(text)));
+  }
+
+  function decode(base64) {
+    return decodeURIComponent(escape(atob(base64)));
+  }
+
+  var view = null;
+  var currentFont = 14;
+
+  try {
+    // Apply the saved font size before CodeMirror builds its styles.
+    try {
+      var savedFont = parseFloat(localStorage.getItem("andpy.fontSize"));
+      if (savedFont >= 10 && savedFont <= 30) {
+        currentFont = savedFont;
+      }
+    } catch (e) {
+      // localStorage may be unavailable; use the default.
+    }
+    document.documentElement.style.setProperty("--andpy-font-size", currentFont + "px");
+
+    var andpyTheme = EditorView.theme(
+      {
+        "&": {
+          backgroundColor: "#0E1116",
+          color: "#E6EDF3",
+          height: "100%",
+          fontSize: "var(--andpy-font-size, 14px)",
+          fontFamily: "Roboto Mono, JetBrains Mono, Droid Sans Mono, monospace"
+        },
+        ".cm-scroller": {
+          fontFamily: "Roboto Mono, JetBrains Mono, Droid Sans Mono, monospace",
+          lineHeight: "1.55",
+          overflow: "auto"
+        },
+        ".cm-content": {
+          caretColor: "#7AA2F7",
+          padding: "8px 0"
+        },
+        ".cm-cursor, .cm-dropCursor": {
+          borderLeftColor: "#7AA2F7"
+        },
+        "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
+          backgroundColor: "#2A3B56 !important"
+        },
+        ".cm-gutters": {
+          backgroundColor: "#0E1116",
+          color: "#52606D",
+          border: "none",
+          borderRight: "1px solid #1B2230"
+        },
+        ".cm-lineNumbers .cm-gutterElement": {
+          padding: "0 8px 0 6px"
+        },
+        ".cm-activeLine": {
+          backgroundColor: "#11161D"
+        },
+        ".cm-activeLineGutter": {
+          backgroundColor: "#11161D"
+        },
+        ".cm-selectionMatch": {
+          backgroundColor: "#23334D"
+        },
+        ".cm-matchingBracket": {
+          backgroundColor: "#2E4A6E",
+          outline: "1px solid #4A6FA5"
+        }
+      },
+      { dark: true }
+    );
+
+    var extensions = [
+      lineNumbers(),
+      highlightActiveLineGutter(),
+      highlightActiveLine(),
+      highlightSpecialChars(),
+      history(),
+      drawSelection(),
+      dropCursor(),
+      EditorState.tabSize.of(4),
+      indentUnit.of("    "),
+      EditorView.lineWrapping,
+      bracketMatching(),
+      closeBrackets(),
+      python(),
+      syntaxHighlighting(oneDarkHighlightStyle),
+      EditorView.contentAttributes.of({
+        autocorrect: "off",
+        autocapitalize: "off",
+        autocomplete: "off",
+        spellcheck: "false"
+      }),
+      keymap.of([
+        ...closeBracketsKeymap,
+        ...defaultKeymap,
+        ...historyKeymap,
+        indentWithTab
+      ]),
+      andpyTheme
+    ];
+
+    view = new EditorView({
+      state: EditorState.create({ extensions: extensions }),
+      parent: document.getElementById("editor")
+    });
+
+    var app = document.getElementById("app");
+
+    function applyFont(size, persist) {
+      currentFont = Math.max(10, Math.min(30, size));
+      document.documentElement.style.setProperty("--andpy-font-size", currentFont + "px");
+      if (persist) {
+        try {
+          localStorage.setItem("andpy.fontSize", String(currentFont));
+        } catch (e) {
+          // ignore
+        }
+      }
+      try {
+        view.requestMeasure();
+      } catch (e) {
+        // ignore
+      }
+    }
+
+    function fitToWindow() {
+      var h = Math.max(window.innerHeight || 0, 1);
+      document.documentElement.style.height = h + "px";
+      document.body.style.height = h + "px";
+      if (app) {
+        app.style.height = h + "px";
+      }
+      try {
+        view.requestMeasure();
+      } catch (e) {
+        // ignore
+      }
+    }
+
+    var fitScheduled = false;
+    function scheduleFit() {
+      if (fitScheduled) return;
+      fitScheduled = true;
+      requestAnimationFrame(function () {
+        fitScheduled = false;
+        fitToWindow();
+      });
+    }
+
+    window.addEventListener("resize", scheduleFit);
+    window.addEventListener("orientationchange", function () {
+      setTimeout(fitToWindow, 100);
+    });
+
+    // Pinch-to-zoom for the editor font, instead of zooming the whole WebView.
+    var pinchStartDistance = 0;
+    var pinchStartFont = currentFont;
+
+    function touchDistance(touches) {
+      var dx = touches[0].clientX - touches[1].clientX;
+      var dy = touches[0].clientY - touches[1].clientY;
+      return Math.sqrt(dx * dx + dy * dy);
+    }
+
+    if (app) {
+      app.addEventListener(
+        "touchstart",
+        function (e) {
+          if (e.touches.length === 2) {
+            pinchStartDistance = touchDistance(e.touches);
+            pinchStartFont = currentFont;
+            e.preventDefault();
+          }
+        },
+        { passive: false, capture: true }
+      );
+      app.addEventListener(
+        "touchmove",
+        function (e) {
+          if (e.touches.length === 2 && pinchStartDistance > 0) {
+            var d = touchDistance(e.touches);
+            if (d > 0) {
+              applyFont(pinchStartFont * d / pinchStartDistance, true);
+            }
+            e.preventDefault();
+          }
+        },
+        { passive: false, capture: true }
+      );
+      app.addEventListener(
+        "touchend",
+        function (e) {
+          if (e.touches.length < 2) pinchStartDistance = 0;
+        },
+        { capture: true }
+      );
+      app.addEventListener(
+        "touchcancel",
+        function () {
+          pinchStartDistance = 0;
+        },
+        { capture: true }
+      );
+    }
+
+    // Quick symbol bar. Touch handling is custom so tapping a symbol keeps the
+    // editor's IME focus, while a horizontal drag still scrolls the bar.
+    function setupSymbolBar() {
+      var bar = document.getElementById("symbols");
+      if (!bar) return;
+
+      var items = [
+        { kind: "command", value: "undo", label: "↶", title: "撤销" },
+        { kind: "command", value: "redo", label: "↷", title: "重做" },
+        { kind: "command", value: "insertTab", label: "Tab", title: "缩进" },
+        { kind: "command", value: "indentLess", label: "⇤", title: "反缩进" },
+        { kind: "command", value: "indentMore", label: "⇥", title: "缩进" },
+        { kind: "font", value: "-1", label: "A-", title: "缩小字号" },
+        { kind: "font", value: "+1", label: "A+", title: "放大字号" },
+        { kind: "insert", value: ":", label: ":" },
+        { kind: "insert", value: "(", label: "(" },
+        { kind: "insert", value: ")", label: ")" },
+        { kind: "insert", value: "[", label: "[" },
+        { kind: "insert", value: "]", label: "]" },
+        { kind: "insert", value: "{", label: "{" },
+        { kind: "insert", value: "}", label: "}" },
+        { kind: "insert", value: "\"", label: "\"" },
+        { kind: "insert", value: "'", label: "'" },
+        { kind: "insert", value: "=", label: "=" },
+        { kind: "insert", value: "==", label: "==" },
+        { kind: "insert", value: "+", label: "+" },
+        { kind: "insert", value: "-", label: "-" },
+        { kind: "insert", value: "*", label: "*" },
+        { kind: "insert", value: "/", label: "/" },
+        { kind: "insert", value: "%", label: "%" },
+        { kind: "insert", value: "#", label: "#" },
+        { kind: "insert", value: "_", label: "_" },
+        { kind: "insert", value: ",", label: "," },
+        { kind: "insert", value: ".", label: "." },
+        { kind: "insert", value: "<", label: "<" },
+        { kind: "insert", value: ">", label: ">" },
+        { kind: "insert", value: "!", label: "!" },
+        { kind: "insert", value: "&", label: "&" },
+        { kind: "insert", value: "|", label: "|" },
+        { kind: "insert", value: "~", label: "~" },
+        { kind: "insert", value: "^", label: "^" },
+        { kind: "insert", value: "->", label: "->" },
+        { kind: "insert", value: "!=", label: "!=" },
+        { kind: "insert", value: "+=", label: "+=" },
+        { kind: "insert", value: "-=", label: "-=" },
+        { kind: "insert", value: "**", label: "**" },
+        { kind: "insert", value: "//", label: "//" }
+      ];
+
+      var commands = {
+        undo: undo,
+        redo: redo,
+        insertTab: insertTab,
+        indentLess: indentLess,
+        indentMore: indentMore
+      };
+
+      items.forEach(function (item) {
+        var button = document.createElement("button");
+        button.type = "button";
+        button.tabIndex = -1;
+        button.textContent = item.label;
+        button.dataset.kind = item.kind;
+        button.dataset.value = item.value;
+        if (item.title) button.title = item.title;
+        bar.appendChild(button);
+      });
+
+      function runButton(button) {
+        if (!button) return;
+        var kind = button.dataset.kind;
+        var value = button.dataset.value;
+        if (kind === "insert") {
+          view.dispatch(view.state.replaceSelection(value || ""));
+        } else if (kind === "command") {
+          var cmd = commands[value];
+          if (cmd) cmd(view);
+        } else if (kind === "font") {
+          applyFont(currentFont + Number(value || "0"), true);
+        }
+        try {
+          view.focus();
+        } catch (e) {
+          // ignore
+        }
+      }
+
+      if (bar.addEventListener) {
+        bar.addEventListener("mousedown", function (e) {
+          var button = e.target && e.target.closest ? e.target.closest("button[data-kind]") : null;
+          if (button) {
+            e.preventDefault();
+            runButton(button);
+          }
+        });
+
+        var touch = null;
+        bar.addEventListener(
+          "touchstart",
+          function (e) {
+            if (e.touches.length !== 1) return;
+            var button = e.target && e.target.closest ? e.target.closest("button[data-kind]") : null;
+            touch = {
+              startX: e.touches[0].clientX,
+              startScroll: bar.scrollLeft,
+              button: button,
+              moved: false
+            };
+            e.preventDefault();
+          },
+          { passive: false }
+        );
+        bar.addEventListener(
+          "touchmove",
+          function (e) {
+            if (!touch || e.touches.length !== 1) return;
+            var dx = e.touches[0].clientX - touch.startX;
+            if (Math.abs(dx) > 6) touch.moved = true;
+            if (touch.moved) bar.scrollLeft = touch.startScroll - dx;
+            e.preventDefault();
+          },
+          { passive: false }
+        );
+        bar.addEventListener(
+          "touchend",
+          function (e) {
+            if (touch) {
+              if (!touch.moved && touch.button) runButton(touch.button);
+              touch = null;
+              e.preventDefault();
+            }
+          },
+          { passive: false }
+        );
+        bar.addEventListener("touchcancel", function () {
+          touch = null;
+        });
+      }
+    }
+
+    setupSymbolBar();
+    fitToWindow();
+
+    window.AndPyEditor = {
+      setTextBase64: function (base64) {
+        // A fresh state also resets the undo history, so undo cannot jump back
+        // into the previously opened file's content.
+        view.setState(
+          EditorState.create({
+            doc: decode(base64),
+            extensions: extensions
+          })
+        );
+        fitToWindow();
+      },
+      getTextBase64: function () {
+        return encode(view.state.doc.toString());
+      },
+      focus: function () {
+        view.focus();
+      }
+    };
+
+    if (window.AndPyHost && window.AndPyHost.ready) {
+      window.AndPyHost.ready();
+    }
+
+    try {
+      view.focus();
+    } catch (e) {
+      // Ignore focus failures; tapping the editor still works.
+    }
+
+    setTimeout(fitToWindow, 100);
+    setTimeout(function () {
+      var content = view.dom;
+      var host = document.getElementById("editor");
+      var symbols = document.getElementById("symbols");
+      var cmHeight = content ? (content.offsetHeight || 0) : 0;
+      var hostHeight = host ? (host.offsetHeight || 0) : 0;
+      var innerHeight = window.innerHeight || 0;
+      var innerWidth = window.innerWidth || 0;
+      var barHeight = symbols ? (symbols.offsetHeight || 0) : 0;
+      try {
+        if (window.AndPyHost && window.AndPyHost.info) {
+          window.AndPyHost.info(
+            "inner=" + innerWidth + "x" + innerHeight +
+            ", cm=" + cmHeight +
+            ", host=" + hostHeight +
+            ", symbols=" + barHeight +
+            ", doc=" + document.documentElement.offsetHeight +
+            ", font=" + currentFont
+          );
+        }
+      } catch (e) {
+        // ignore
+      }
+      if (innerHeight < 10 || cmHeight < 10 || hostHeight < 10) {
+        report(
+          "编辑器尺寸异常: inner=" + innerWidth + "x" + innerHeight +
+          ", CodeMirror 高度=" + cmHeight +
+          ", host 高度=" + hostHeight
+        );
+      }
+    }, 700);
+  } catch (e) {
+    report("Editor init failed: " + (e && (e.stack || e.message) || e));
+  }
+})();

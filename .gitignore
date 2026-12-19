@@ -12,6 +12,7 @@ local.properties
 
 # Local tooling caches
 tools/stage/
+tools/editor6/node_modules/
 tools/web/
 tools/wheels/
 tools/runtime/

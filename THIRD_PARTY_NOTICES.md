@@ -8,5 +8,5 @@ AndPy bundles the following components:
 - **pip 26.3.1** — MIT License (see `assets/python/lib/python3.14/site-packages/pip-*.dist-info`).
 - **OpenSSL** (bundled with the Python-for-Android package) — Apache License 2.0.
 - **SQLite** (bundled with the Python-for-Android package) — public domain.
-- **CodeMirror 5.65.18** — MIT License (see `assets/editor/CodeMirror-LICENSE.txt`).
+- **CodeMirror 6** (`@codemirror/*`) — MIT License (see `assets/editor/CodeMirror-LICENSE.txt`).
 - **Jetpack Compose / AndroidX** — Apache License 2.0.

@@ -1,56 +1,68 @@
 html, body {
-  height: 100%;
   margin: 0;
   padding: 0;
+  width: 100%;
+  height: 100%;
   background: #0E1116;
   overflow: hidden;
   -webkit-text-size-adjust: 100%;
+  overscroll-behavior: none;
+}
+
+#app {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background: #0E1116;
 }
 
 #editor {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+#editor .cm-editor {
   height: 100%;
 }
 
-.CodeMirror {
-  height: 100%;
-  font-family: "Roboto Mono", "JetBrains Mono", "Droid Sans Mono", monospace;
+#symbols {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  background: #11161D;
+  border-top: 1px solid #1B2230;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x;
+}
+
+#symbols::-webkit-scrollbar {
+  display: none;
+}
+
+#symbols button {
+  flex: 0 0 auto;
+  min-width: 40px;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid #334155;
+  background: #161B22;
+  color: #D6DEE8;
+  font-family: "Roboto Mono", "JetBrains Mono", monospace;
   font-size: 14px;
-  line-height: 1.55;
+  line-height: 1;
+  outline: none;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
 }
 
-.cm-s-material-darker.CodeMirror {
-  background-color: #0E1116;
-  color: #E6EDF3;
-}
-
-.cm-s-material-darker .CodeMirror-gutters {
-  background: #0E1116;
-  border-right: 1px solid #1B2230;
-}
-
-.cm-s-material-darker .CodeMirror-linenumber {
-  color: #52606D;
-  padding: 0 8px 0 6px;
-}
-
-.cm-s-material-darker .CodeMirror-cursor {
-  border-left: 2px solid #7AA2F7;
-}
-
-.cm-s-material-darker .CodeMirror-selected {
-  background: #2A3B56 !important;
-}
-
-.cm-s-material-darker .CodeMirror-line::selection,
-.cm-s-material-darker .CodeMirror-line > span::selection,
-.cm-s-material-darker .CodeMirror-line > span > span::selection {
+#symbols button:active {
   background: #2A3B56;
-}
-
-.CodeMirror-lines {
-  padding: 10px 0;
-}
-
-.CodeMirror-gutter-elt {
-  line-height: 1.55;
 }

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <link rel="icon" href="data:,">
   <style>
-    /* Critical base styles; prevents a blank page if an external stylesheet is late. */
+    /* Critical base styles; prevents a blank page if the external stylesheet is late. */
     html, body {
       margin: 0;
       padding: 0;
@@ -14,8 +14,19 @@
       background: #0E1116;
       overflow: hidden;
     }
-    #editor {
+    #app {
+      display: flex;
+      flex-direction: column;
       width: 100%;
+      height: 100%;
+      background: #0E1116;
+    }
+    #editor {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: hidden;
+    }
+    #editor .cm-editor {
       height: 100%;
     }
   </style>
@@ -43,16 +54,13 @@
       );
     });
   </script>
-  <link rel="stylesheet" href="lib/codemirror.css">
-  <link rel="stylesheet" href="theme/material-darker.css">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <div id="editor"></div>
-  <script src="lib/codemirror.js" onerror="__andpyReport('加载失败: lib/codemirror.js')"></script>
-  <script src="mode/python/python.js" onerror="__andpyReport('加载失败: mode/python/python.js')"></script>
-  <script src="addon/edit/matchbrackets.js" onerror="__andpyReport('加载失败: addon/edit/matchbrackets.js')"></script>
-  <script src="addon/edit/closebrackets.js" onerror="__andpyReport('加载失败: addon/edit/closebrackets.js')"></script>
+  <div id="app">
+    <div id="editor"></div>
+    <div id="symbols"></div>
+  </div>
   <script src="app.js" onerror="__andpyReport('加载失败: app.js')"></script>
 </body>
 </html>

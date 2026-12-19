@@ -5,13 +5,14 @@ Android 上的轻量 Python 编辑器 + 终端。**不依赖 proot**，APK 内�
 
 - 包名：`canner.andpy`
 - 最低 Android：8.0（API 26），首期只打包 `arm64-v8a`
-- 当前阶段：**运行内核验证 + 可安装原型**（编辑器 / 文件 / 运行 / 本地终端 / Termux 命令桥接）
+- 当前阶段：**可安装原型 + 编辑器体验优化（P1）**（编辑器 / 文件 / 运行 / 本地终端 / Termux 命令桥接）
 
 ## 已实现
 
 - 内置 Python 3.14.11（CPython 官方 Android 嵌入包，裁剪版标准库）
 - `python` / `python3` / `pip` / `pip3` 命令（应用内 PATH 可直接调用）
-- 编辑器：CodeMirror 5.65.18 + Python 语法高亮（WebViewAssetLoader 本地加载）
+- 编辑器：CodeMirror 6 + Python 语法高亮（WebViewAssetLoader 本地加载）
+- 编辑器手势：双指缩放字号（记住上次字号）、底部快捷符号栏（括号/引号/运算符/缩进/撤销重做）
 - 文件：应用私有工作区，支持新建、打开、保存
 - 运行：保存当前文件后在终端执行 `python main.py`
 - 本地终端：命令输入 + 实时输出，可停止进程（结束整棵进程树）
@@ -25,7 +26,7 @@ Android 上的轻量 Python 编辑器 + 终端。**不依赖 proot**，APK 内�
 | launcher `libandpy_python.so` | `jniLibs/arm64-v8a` |
 | `libpython3.14.so`、ssl/crypto/sqlite 依赖 | `jniLibs/arm64-v8a` |
 | 裁剪标准库、`lib-dynload`、pip、证书、pip.conf | `assets/python.zip` |
-| 编辑器（CodeMirror + Python mode） | `assets/editor` |
+| 编辑器（CodeMirror 6 单包 + 符号栏） | `assets/editor` |
 
 启动时把 `assets/python.zip` 解压到 `filesDir/python`，并在 `filesDir/bin` 创建指向
 `nativeLibraryDir/libandpy_python.so` 的软链接。Android 10+ 不允许执行应用数据目录里的文件，
@@ -106,7 +107,7 @@ tools/launcher/            launcher C 源码与构建脚本
 
 - Python 3.14.11 官方 Android 嵌入包（python.org）
 - pip 26.3.1（PyPI）
-- CodeMirror 5.65.18（MIT）
+- CodeMirror 6（`@codemirror/*`，MIT）；源码在 `tools/editor6/`
 - launcher：`tools/launcher/andpy_python.c`，将官方 `libpython` 包装成 `python` 命令；
   argv[0] 以 `pip` 开头时自动执行 `-m pip`
 
@@ -139,10 +140,28 @@ v0.3.0 修改：
   - `terminal.log`：本地/Termux 终端输出记录
   - 每个文件超过 2MB 自动轮转为 `.1`
 
+v0.3.0 真机结果：
+
+- ✅ 编辑器能正常显示；`python main.py` 运行正常
+- ✅ `pip install requests` 成功，`python -c` 验证通过
+- ✅ 日志路径和日志内容正常
+- 日志里发现启动时首个协程被取消、两个协程并发解压运行时的竞态（已在 main 修复）
+
+v0.4.0（P1）修改：
+
+- 编辑器从 CodeMirror 5 迁移到 **CodeMirror 6**：CM5 在 Android IME 上删除选中文本会触发
+  `removeChild` 异常，导致删行失败、输入法退出；这是 CM5 的已知 Android 限制
+- 新增 **双指缩放**：用触摸手势调整编辑器字号，范围 10–30px，记住上次字号
+- 新增 **快捷符号栏**：括号、引号、运算符、Tab/缩进/反缩进、撤销/重做、字号 ±；
+  点符号不收起输入法，栏可横向滑动
+- Python 语法高亮、括号匹配、自动闭合括号保持
+- 修复启动解压竞态；CI 校验 HTML 引用的资源都存在
+- 升级 `v0.4.0`（versionCode 4）
+
 ## 已知问题 / 下一步
 
-- v0.3.0 的编辑器修复还需要真机验证
+- v0.4.0 的 CodeMirror 6 迁移与删除/输入法修复还需要真机验证
 - 终端目前是“命令输入 + 实时输出”，不是完整 PTY；如需 vim/top 交互可后续加 PTY
-- 文件管理暂只支持应用工作区；后续加 SAF 导入/导出、多标签、撤销增强
+- 文件管理暂只支持应用工作区；后续加文件树、多标签、SAF 导入/导出（P2）
 - 首次启动解压标准库需几秒，可后续优化为 zipimport/预编译
 - Termux 结果回传依赖 Termux ≥ 0.109；尚未在真机验证

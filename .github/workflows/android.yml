@@ -61,7 +61,8 @@ jobs:
           set -e
           APK=app/build/outputs/apk/debug/app-debug.apk
           unzip -l "$APK" | grep -q "assets/editor/index.html"
-          unzip -l "$APK" | grep -q "assets/editor/lib/codemirror.js"
+          unzip -l "$APK" | grep -q "assets/editor/app.js"
+          unzip -l "$APK" | grep -q "assets/editor/style.css"
           unzip -p "$APK" assets/python.zip > /tmp/python-assets.zip
           unzip -l /tmp/python-assets.zip | grep -q "lib/python3.14/site-packages/pip/_internal/cli/main.py"
           unzip -l /tmp/python-assets.zip | grep -q "lib/python3.14/lib-dynload/_ssl.cpython-314-aarch64-linux-android.so"
