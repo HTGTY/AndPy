@@ -207,9 +207,22 @@ v0.5.4（终端运行中输入）：
 - Termux 模式运行中仍只提示等待（暂无流式 stdin 桥接）
 - 运行中“停止”按钮保留；日志记录 `shell: stdin: ...`
 
+v0.6.0（P1 高亮提示增强）：
+
+- **自动补全**：基于 CodeMirror 6 autocomplete，纯本地无网络
+  - 补全 Python 关键字/内置名（来自 `@codemirror/lang-python` 的 local/global completion）
+  - 补全当前文件中出现过的变量、函数、类、导入名
+  - 内置常用模块名（os、sys、math、json、time、random 等 25 个）
+  - 代码片段：def、class、if、for、while、try/except、with、print()、input()
+  - 输入时自动弹出候选，Enter/Tab 接受，Esc 关闭，候选面板深色样式适配
+- **当前行与缩进提示**：
+  - 当前行高亮加强（深蓝背景 + 左侧蓝色竖条）
+  - 每行按 4 空格缩进层级绘制淡色缩进参考线（用 `ch` 单位，随字号缩放）
+  - 行尾空格有淡色标记类 `andpy-trailing-space`
+
 ## 已知问题 / 下一步
 
-- v0.5.4 的终端 stdin 输入需要真机确认
+- v0.6.0 的自动补全/缩进提示需要真机确认
 - 终端目前是“命令输入 + 实时输出”，不是完整 PTY；如需 vim/top 交互可后续加 PTY
 - 文件管理暂只支持应用工作区；后续加文件树、多标签、SAF 导入/导出（P2）
 - 首次启动解压标准库需几秒，可后续优化为 zipimport/预编译
