@@ -193,142 +193,170 @@
   {
    "label": "DataFrame",
    "detail": "pandas 数据表类",
-   "type": "class"
+   "type": "class",
+   "group": "third_party"
   },
   {
    "label": "Series",
    "detail": "pandas 序列类",
-   "type": "class"
+   "type": "class",
+   "group": "third_party"
   },
   {
    "label": "ndarray",
    "detail": "numpy 数组类",
-   "type": "class"
+   "type": "class",
+   "group": "third_party"
   },
   {
    "label": "Tensor",
    "detail": "PyTorch/TF 张量",
-   "type": "class"
+   "type": "class",
+   "group": "third_party"
   },
   {
    "label": "Session",
    "detail": "requests 会话类",
-   "type": "class"
+   "type": "class",
+   "group": "third_party"
   },
   {
    "label": "Response",
    "detail": "HTTP 响应类",
-   "type": "class"
+   "type": "class",
+   "group": "third_party"
   },
   {
    "label": "BeautifulSoup",
    "detail": "HTML/XML 解析",
-   "type": "class"
+   "type": "class",
+   "group": "third_party"
   },
   {
    "label": "Blueprint",
    "detail": "Flask 蓝图",
-   "type": "class"
+   "type": "class",
+   "group": "third_party"
   },
   {
    "label": "APIRouter",
    "detail": "FastAPI 路由组",
-   "type": "class"
+   "type": "class",
+   "group": "third_party"
   },
   {
    "label": "BaseModel",
    "detail": "Pydantic 模型基类",
-   "type": "class"
+   "type": "class",
+   "group": "third_party"
   },
   {
    "label": "Field",
    "detail": "Pydantic 字段",
-   "type": "function"
+   "type": "function",
+   "group": "third_party"
   },
   {
    "label": "Path",
    "detail": "pathlib 路径类",
-   "type": "class"
+   "type": "class",
+   "group": "stdlib"
   },
   {
    "label": "Image",
    "detail": "Pillow 图像类",
-   "type": "class"
+   "type": "class",
+   "group": "third_party"
   },
   {
    "label": "Figure",
    "detail": "matplotlib 图形",
-   "type": "class"
+   "type": "class",
+   "group": "third_party"
   },
   {
    "label": "Axes",
    "detail": "matplotlib 坐标轴",
-   "type": "class"
+   "type": "class",
+   "group": "third_party"
   },
   {
    "label": "Graph",
    "detail": "NetworkX 图",
-   "type": "class"
+   "type": "class",
+   "group": "third_party"
   },
   {
    "label": "Tree",
    "detail": "turtle/NetworkX 树对象",
-   "type": "class"
+   "type": "class",
+   "group": "third_party"
   },
   {
    "label": "Font",
    "detail": "pygame 字体",
-   "type": "class"
+   "type": "class",
+   "group": "third_party"
   },
   {
    "label": "Rect",
    "detail": "pygame 矩形",
-   "type": "class"
+   "type": "class",
+   "group": "third_party"
   },
   {
    "label": "Vector2",
    "detail": "pygame 向量",
-   "type": "class"
+   "type": "class",
+   "group": "third_party"
   },
   {
    "label": "Clock",
    "detail": "pygame 帧率时钟",
-   "type": "class"
+   "type": "class",
+   "group": "third_party"
   },
   {
    "label": "Surface",
    "detail": "pygame 表面",
-   "type": "class"
+   "type": "class",
+   "group": "third_party"
   },
   {
    "label": "Document",
    "detail": "Word 文档对象",
-   "type": "class"
+   "type": "class",
+   "group": "third_party"
   },
   {
    "label": "Workbook",
    "detail": "Excel 工作簿",
-   "type": "class"
+   "type": "class",
+   "group": "third_party"
   },
   {
    "label": "Console",
    "detail": "Rich 控制台",
-   "type": "class"
+   "type": "class",
+   "group": "third_party"
   },
   {
    "label": "Table",
    "detail": "Rich 表格",
-   "type": "class"
+   "type": "class",
+   "group": "third_party"
   },
   {
    "label": "Panel",
    "detail": "Rich 面板",
-   "type": "class"
+   "type": "class",
+   "group": "third_party"
   },
   {
    "label": "Layout",
    "detail": "Rich 布局",
-   "type": "class"
+   "type": "class",
+   "group": "third_party"
   }
  ],
  "members": {
@@ -3832,5 +3860,157 @@
    "detail": "主入口调用 main",
    "boost": -4
   }
+ ],
+ "thirdPartyModules": [
+  "PIL",
+  "PIL.Image",
+  "PIL.ImageDraw",
+  "aiofiles",
+  "aiohttp",
+  "aiohttp.web",
+  "bs4",
+  "bs4.BeautifulSoup",
+  "click",
+  "cv2",
+  "cv2.VideoCapture",
+  "cv2.VideoWriter",
+  "docx",
+  "docx.Document",
+  "docx.table.Table",
+  "docx.text.paragraph.Paragraph",
+  "dotenv",
+  "fastapi",
+  "fastapi.responses",
+  "fastapi.status",
+  "flask",
+  "flask.request",
+  "flask_sqlalchemy",
+  "httpx",
+  "httpx.AsyncClient",
+  "httpx.Client",
+  "jinja2",
+  "keras",
+  "matplotlib",
+  "matplotlib.animation",
+  "matplotlib.axes.Axes",
+  "matplotlib.cm",
+  "matplotlib.colors",
+  "matplotlib.dates",
+  "matplotlib.figure.Figure",
+  "matplotlib.gridspec",
+  "matplotlib.image",
+  "matplotlib.lines",
+  "matplotlib.patches",
+  "matplotlib.pyplot",
+  "matplotlib.ticker",
+  "motor.motor_asyncio",
+  "moviepy",
+  "moviepy.editor",
+  "networkx",
+  "networkx.Graph",
+  "nltk",
+  "nltk.FreqDist",
+  "nltk.corpus",
+  "numpy",
+  "numpy.linalg",
+  "numpy.random",
+  "openai",
+  "openai.OpenAI",
+  "openpyxl",
+  "openpyxl.Workbook",
+  "openpyxl.worksheet.worksheet.Worksheet",
+  "pandas",
+  "pandas.DataFrame",
+  "pandas.Series",
+  "playwright.async_api",
+  "playwright.sync_api",
+  "plotly.express",
+  "plotly.graph_objects",
+  "psycopg2",
+  "pydantic",
+  "pydub",
+  "pydub.AudioSegment",
+  "pygame",
+  "pygame.Rect",
+  "pygame.Surface",
+  "pygame.Vector2",
+  "pygame.display",
+  "pygame.draw",
+  "pygame.event",
+  "pygame.font",
+  "pygame.image",
+  "pygame.key",
+  "pygame.mixer",
+  "pygame.mixer.music",
+  "pygame.time",
+  "pymongo",
+  "pymysql",
+  "pytest",
+  "pytest.mark",
+  "redis",
+  "requests",
+  "requests.Response",
+  "requests.Session",
+  "requests.exceptions",
+  "rich",
+  "rich.console",
+  "rich.panel",
+  "rich.progress",
+  "rich.prompt",
+  "rich.syntax",
+  "rich.table",
+  "scipy",
+  "scipy.cluster",
+  "scipy.cluster.hierarchy",
+  "scipy.cluster.vq",
+  "scipy.constants",
+  "scipy.fft",
+  "scipy.integrate",
+  "scipy.interpolate",
+  "scipy.io",
+  "scipy.linalg",
+  "scipy.ndimage",
+  "scipy.optimize",
+  "scipy.signal",
+  "scipy.sparse",
+  "scipy.spatial",
+  "scipy.special",
+  "scipy.stats",
+  "seaborn",
+  "selenium",
+  "selenium.webdriver",
+  "selenium.webdriver.common.action_chains",
+  "selenium.webdriver.common.by",
+  "selenium.webdriver.common.keys",
+  "selenium.webdriver.support",
+  "selenium.webdriver.support.ui",
+  "sklearn",
+  "sklearn.cluster",
+  "sklearn.datasets",
+  "sklearn.decomposition",
+  "sklearn.ensemble",
+  "sklearn.linear_model",
+  "sklearn.metrics",
+  "sklearn.model_selection",
+  "sklearn.neighbors",
+  "sklearn.neural_network",
+  "sklearn.pipeline",
+  "sklearn.preprocessing",
+  "sklearn.svm",
+  "sklearn.tree",
+  "sqlalchemy",
+  "sqlalchemy.orm",
+  "sympy",
+  "tensorflow",
+  "torch",
+  "torch.Tensor",
+  "torch.cuda",
+  "torch.nn",
+  "torch.nn.Module",
+  "torch.nn.functional",
+  "torch.optim",
+  "torch.utils.data",
+  "typer",
+  "yaml"
  ]
 }

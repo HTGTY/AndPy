@@ -13921,26 +13921,6 @@
   function highlightActiveLineGutter() {
     return activeLineGutterHighlighter;
   }
-  function matcher(decorator) {
-    return ViewPlugin.define((view) => ({
-      decorations: decorator.createDeco(view),
-      update(u) {
-        this.decorations = decorator.updateDeco(u, this.decorations);
-      }
-    }), {
-      decorations: (v) => v.decorations
-    });
-  }
-  var tabDeco = /* @__PURE__ */ Decoration.mark({ class: "cm-highlightTab" });
-  var spaceDeco = /* @__PURE__ */ Decoration.mark({ class: "cm-highlightSpace" });
-  var whitespaceHighlighter = /* @__PURE__ */ matcher(/* @__PURE__ */ new MatchDecorator({
-    regexp: /\t| /g,
-    decoration: (match) => match[0] == "	" ? tabDeco : spaceDeco,
-    boundary: /\S/
-  }));
-  function highlightWhitespace() {
-    return whitespaceHighlighter;
-  }
 
   // node_modules/@lezer/common/dist/index.js
   var DefaultBufferLength = 1024;
@@ -21464,9 +21444,9 @@
           }
         } else {
           let pattern = state.sliceDoc(a.from, a.to), match;
-          let matcher2 = conf.filterStrict ? new StrictMatcher(pattern) : new FuzzyMatcher(pattern);
+          let matcher = conf.filterStrict ? new StrictMatcher(pattern) : new FuzzyMatcher(pattern);
           for (let option of a.result.options)
-            if (match = matcher2.match(option.label)) {
+            if (match = matcher.match(option.label)) {
               let matched = !option.displayLabel ? match.matched : getMatch ? getMatch(option, match.matched) : [];
               let score2 = match.score + (option.boost || 0);
               addOption(new Option(option, a.source, matched, score2));
@@ -23231,6 +23211,17 @@
           }
         }
         builtSnippets = built;
+        var third = {};
+        if (Array.isArray(cfg.thirdPartyModules)) {
+          for (var ti = 0; ti < cfg.thirdPartyModules.length; ti++) third[cfg.thirdPartyModules[ti]] = true;
+        } else {
+          for (var mn in modules) {
+            var baseName = mn.split(".")[0];
+            if (stdlibTopSet[baseName]) continue;
+            third[mn] = true;
+          }
+        }
+        thirdPartySet = third;
         return { modules, words, members, snippets: snippets2 };
       }, parseAliases = function(docText) {
         var aliases = {};
@@ -23278,12 +23269,21 @@
         }
         return opts;
       }, andpyPythonCompletions = function(context) {
+        if (!completionEnabled) return null;
         var docText = context.state.doc.toString();
         var before = context.state.sliceDoc(Math.max(0, context.pos - 160), context.pos);
         var mm = /([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)?$/.exec(before);
         if (mm) {
           var base2 = mm[1];
           var memberPrefix = mm[2] || "";
+          var resolved = aliasMap[base2] || base2;
+          if (!resolved) {
+            var parsed0 = parseAliases(docText);
+            resolved = parsed0[base2] || base2;
+          }
+          var isThird = thirdPartySet[resolved] || false;
+          if (isThird && !completionScope.thirdParty) return null;
+          if (!isThird && !completionScope.stdlib) return null;
           var memberOpts = memberOptionsFor(base2, memberPrefix, docText);
           if (memberOpts && memberOpts.length) {
             return {
@@ -23310,93 +23310,147 @@
             candidates.push(item);
           }
         }
-        add(builtSnippets);
+        if (completionScope.snippets) add(builtSnippets);
         var modList = [];
         for (var modName in dictionary.modules) {
           if (!Object.prototype.hasOwnProperty.call(dictionary.modules, modName)) continue;
+          var modIsThird = thirdPartySet[modName] === true;
+          if (modIsThird && !completionScope.thirdParty) continue;
+          if (!modIsThird && !completionScope.stdlib) continue;
           modList.push({ label: modName, type: "namespace", detail: dictionary.modules[modName], boost: 1 });
         }
         add(modList);
-        add(dictionary.words);
-        try {
-          var data = context.state.languageDataAt("autocomplete", context.pos);
-          for (var d = 0; d < data.length; d++) {
-            var res = data[d](context);
-            if (res && res.options) add(res.options);
+        if (completionScope.thirdParty || completionScope.stdlib) {
+          var filteredWords = [];
+          for (var wi = 0; wi < dictionary.words.length; wi++) {
+            var wd = dictionary.words[wi];
+            if (wd.group === "third_party" && !completionScope.thirdParty) continue;
+            if (wd.group === "stdlib" && !completionScope.stdlib) continue;
+            filteredWords.push(wd);
           }
-        } catch (e) {
+          add(filteredWords);
         }
-        var re = /\b[A-Za-z_][A-Za-z0-9_]*\b/g;
-        var m;
-        var local = [];
-        var localSeen = /* @__PURE__ */ Object.create(null);
-        while (m = re.exec(docText)) {
-          var name2 = m[0];
-          if (localSeen[name2]) continue;
-          localSeen[name2] = true;
-          if (name2 === "def" || name2 === "class" || name2 === "if" || name2 === "for" || name2 === "while") continue;
-          if (word && name2 === word.text) continue;
-          local.push({ label: name2, type: "variable", detail: "\u6587\u4EF6\u4E2D", boost: -1 });
+        if (completionScope.stdlib) {
+          try {
+            var data = context.state.languageDataAt("autocomplete", context.pos);
+            for (var d = 0; d < data.length; d++) {
+              var res = data[d](context);
+              if (res && res.options) add(res.options);
+            }
+          } catch (e) {
+          }
         }
-        if (local.length > 0) add(local);
+        if (completionScope.local) {
+          var re = /\b[A-Za-z_][A-Za-z0-9_]*\b/g;
+          var m;
+          var local = [];
+          var localSeen = /* @__PURE__ */ Object.create(null);
+          while (m = re.exec(docText)) {
+            var name2 = m[0];
+            if (localSeen[name2]) continue;
+            localSeen[name2] = true;
+            if (name2 === "def" || name2 === "class" || name2 === "if" || name2 === "for" || name2 === "while") continue;
+            if (word && name2 === word.text) continue;
+            local.push({ label: name2, type: "variable", detail: "\u6587\u4EF6\u4E2D", boost: -1 });
+          }
+          if (local.length > 0) add(local);
+        }
         if (candidates.length > 400) candidates = candidates.slice(0, 400);
         if (!candidates.length) return null;
         return { from, options: candidates, validFor: /^[A-Za-z_][A-Za-z0-9_]*$/ };
-      }, leadingSpaces = function(text) {
-        var n = 0;
-        for (var c = 0; c < text.length; c++) {
-          if (text[c] === " ") n++;
-          else if (text[c] === "	") n += INDENT_CHARS;
-          else break;
-        }
-        return n;
-      }, updateIndentGuides = function() {
-        if (!view) return;
-        var content2 = view.contentDOM;
-        if (!content2) return;
-        var lines = content2.querySelectorAll(".cm-line");
-        var infos = [];
-        for (var i2 = 0; i2 < lines.length; i2++) {
-          var text = lines[i2].textContent || "";
-          infos.push({ el: lines[i2], text, leading: leadingSpaces(text), blank: text.trim().length === 0 });
-        }
-        for (var b = 0; b < infos.length; b++) {
-          if (!infos[b].blank) continue;
-          var next = b + 1;
-          while (next < infos.length && infos[next].blank) next++;
-          if (next < infos.length && infos[next].leading >= INDENT_CHARS) {
-            infos[b].leading = infos[next].leading;
-          } else {
-            var prev = b - 1;
-            while (prev >= 0 && infos[prev].blank) prev--;
-            if (prev >= 0 && infos[prev].leading >= INDENT_CHARS && b === infos.length - 1) {
-              infos[b].leading = infos[prev].leading;
+      }, makeAutocompleteExtension = function() {
+        return autocompletion({
+          activateOnTyping: completionEnabled,
+          activateOnTypingDelay: 150,
+          maxRenderedOptions: 20,
+          defaultKeymap: false,
+          override: [andpyPythonCompletions],
+          icons: true
+        });
+      }, buildSpaceDots = function(view2) {
+        var ranges = [];
+        var doc2 = view2.state.doc;
+        var start = Math.max(0, view2.viewport.from);
+        var end = Math.min(doc2.length, view2.viewport.to);
+        if (end <= start) return RangeSet.of(ranges, true);
+        var firstLine = doc2.lineAt(start).number;
+        var lastLine = doc2.lineAt(end).number;
+        for (var ln = firstLine; ln <= lastLine; ln++) {
+          var line = doc2.line(ln);
+          var text = line.text;
+          var i2 = 0;
+          while (i2 < text.length) {
+            if (text.charCodeAt(i2) !== 32) {
+              i2++;
+              continue;
+            }
+            var runStart = i2;
+            while (i2 < text.length && text.charCodeAt(i2) === 32) i2++;
+            var runEnd = i2;
+            var single = runEnd - runStart === 1;
+            var before = runStart > 0 ? text.charAt(runStart - 1) : "";
+            var after = runEnd < text.length ? text.charAt(runEnd) : "";
+            var isWordGap = single && before !== "" && after !== "" && !/\s/.test(before) && !/\s/.test(after);
+            if (isWordGap) continue;
+            for (var k = runStart; k < runEnd; k++) {
+              ranges.push(spaceDotMark.range(line.from + k, line.from + k + 1));
             }
           }
         }
-        for (var k = 0; k < infos.length; k++) {
-          var info = infos[k];
-          var lineEl = info.el;
-          var stops = [];
-          for (var level = INDENT_CHARS; level <= info.leading; level += INDENT_CHARS) {
-            stops.push("transparent " + (level - 0.06) + "ch");
-            stops.push("rgba(124,156,255,0.30) " + (level - 0.06) + "ch");
-            stops.push("rgba(124,156,255,0.30) " + (level + 0.02) + "ch");
-            stops.push("transparent " + (level + 0.02) + "ch");
-          }
-          if (stops.length) {
-            lineEl.style.backgroundImage = "linear-gradient(to right, " + stops.join(", ") + "), none";
-            lineEl.style.backgroundImage = "linear-gradient(to right, " + stops.join(", ") + ")";
-            lineEl.style.backgroundRepeat = "no-repeat";
-            lineEl.style.backgroundPosition = "0 0";
-            lineEl.style.backgroundSize = "100% 100%";
-          } else {
-            lineEl.style.backgroundImage = "";
-            lineEl.style.backgroundSize = "";
-          }
-          var trailing = /\s+$/.test(info.text) && !info.blank;
-          lineEl.classList.toggle("andpy-trailing-space", trailing);
+        return RangeSet.of(ranges, true);
+      }, guideStyleForLevels = function(levels) {
+        if (guideAttrsCache[levels]) return guideAttrsCache[levels];
+        var stops = [];
+        for (var lv = 1; lv <= levels; lv++) {
+          var x = lv * 4;
+          stops.push("transparent calc(" + x + "ch - 0.5px)");
+          stops.push("rgba(124,156,255,0.30) calc(" + x + "ch - 0.5px)");
+          stops.push("rgba(124,156,255,0.30) calc(" + x + "ch + 0.5px)");
+          stops.push("transparent calc(" + x + "ch + 0.5px)");
         }
+        var style = "background-image: linear-gradient(to right, " + stops.join(", ") + "); background-repeat: no-repeat; background-position: 0 0; background-size: 100% 100%;";
+        guideAttrsCache[levels] = style;
+        return style;
+      }, computeGuideLevels = function(view2) {
+        var doc2 = view2.state.doc;
+        var first = doc2.lineAt(view2.viewport.from).number;
+        var last2 = doc2.lineAt(view2.viewport.to).number;
+        var from = Math.max(1, first - 1);
+        var to = Math.min(doc2.lines, last2 + 1);
+        var infos = [];
+        for (var n = from; n <= to; n++) {
+          var line = doc2.line(n);
+          var text = line.text;
+          var leading = 0;
+          for (var c = 0; c < text.length; c++) {
+            if (text[c] === " ") leading++;
+            else if (text[c] === "	") leading += 4;
+            else break;
+          }
+          infos.push({ from: line.from, text, leading, blank: text.trim().length === 0 });
+        }
+        for (var i2 = 0; i2 < infos.length; i2++) {
+          if (!infos[i2].blank) continue;
+          var next = i2 + 1;
+          while (next < infos.length && infos[next].blank) next++;
+          if (next < infos.length && infos[next].leading >= 4) {
+            infos[i2].leading = infos[next].leading;
+          } else {
+            var prev = i2 - 1;
+            while (prev >= 0 && infos[prev].blank) prev--;
+            if (prev >= 0 && infos[prev].leading >= 4) infos[i2].leading = infos[prev].leading;
+          }
+        }
+        var ranges = [];
+        for (var j = 0; j < infos.length; j++) {
+          var lv = Math.floor(infos[j].leading / 4);
+          if (lv > 0) {
+            ranges.push(Decoration.line({
+              attributes: { class: "andpy-guide-line", style: guideStyleForLevels(lv) }
+            }).range(infos[j].from));
+          }
+        }
+        return RangeSet.of(ranges, true);
       }, applyShowSpaces = function() {
         try {
           document.documentElement.classList.toggle("andpy-hide-spaces", !showSpaces);
@@ -23595,10 +23649,10 @@
             backgroundColor: "#182233",
             boxShadow: "inset 2px 0 0 #3B5BDB"
           },
-          ".cm-highlightSpace": {
-            backgroundImage: "radial-gradient(circle at 50% 58%, rgba(214,222,232,0.38) 0.11em, transparent 0.14em)",
+          ".andpy-space-dot": {
+            backgroundImage: "radial-gradient(circle at 50% 60%, rgba(214,222,232,0.48) 0.042em, transparent 0.058em)",
             backgroundSize: "1ch 100%",
-            backgroundRepeat: "repeat-x",
+            backgroundRepeat: "no-repeat",
             backgroundPosition: "0 0"
           },
           ".cm-highlightTab": {
@@ -23710,6 +23764,7 @@
         members: defaultMembers,
         snippets: defaultSnippets
       };
+      var thirdPartySet = {};
       var builtSnippets = [];
       var aliasMap = {
         np: "numpy",
@@ -23721,24 +23776,73 @@
         cv2: "cv2",
         bs4: "bs4"
       };
+      var stdlibTopSet = {
+        os: 1,
+        sys: 1,
+        math: 1,
+        json: 1,
+        time: 1,
+        datetime: 1,
+        random: 1,
+        re: 1,
+        pathlib: 1,
+        subprocess: 1,
+        collections: 1,
+        itertools: 1,
+        functools: 1,
+        threading: 1,
+        sqlite3: 1,
+        hashlib: 1,
+        base64: 1,
+        csv: 1,
+        io: 1,
+        shutil: 1,
+        glob: 1,
+        logging: 1,
+        typing: 1,
+        urllib: 1,
+        ssl: 1,
+        argparse: 1,
+        dataclasses: 1,
+        unittest: 1,
+        tomllib: 1,
+        turtle: 1,
+        tkinter: 1
+      };
+      var completionCompartment = new Compartment();
+      var andpyAutocomplete = completionCompartment.of(makeAutocompleteExtension());
       dictionary = buildDictionary(dictionary);
-      var andpyAutocomplete = autocompletion({
-        activateOnTyping: true,
-        activateOnTypingDelay: 150,
-        maxRenderedOptions: 20,
-        defaultKeymap: false,
-        override: [andpyPythonCompletions],
-        icons: true
-      });
-      var INDENT_CHARS = 4;
-      var andpyGuidePlugin = EditorView.updateListener.of(function(update) {
-        if (update.docChanged || update.viewportChanged || update.selectionSet) {
-          updateIndentGuides();
+      var spaceDotMark = Decoration.mark({ class: "andpy-space-dot" });
+      var andpySpaceDots = ViewPlugin.fromClass(class {
+        constructor(view2) {
+          this.decorations = buildSpaceDots(view2);
         }
-      });
+        update(update) {
+          if (update.docChanged || update.viewportChanged) {
+            this.decorations = buildSpaceDots(update.view);
+          }
+        }
+      }, { decorations: function(v) {
+        return v.decorations;
+      } });
+      var guideAttrsCache = /* @__PURE__ */ Object.create(null);
+      var andpyIndentGuides = ViewPlugin.fromClass(class {
+        constructor(view2) {
+          this.decorations = computeGuideLevels(view2);
+        }
+        update(update) {
+          if (update.docChanged || update.viewportChanged) {
+            this.decorations = computeGuideLevels(update.view);
+          }
+        }
+      }, { decorations: function(v) {
+        return v.decorations;
+      } });
       var showSpaces = true;
+      var completionEnabled = true;
+      var completionScope = { stdlib: true, thirdParty: true, snippets: true, local: true };
       var spaceStyle = document.createElement("style");
-      spaceStyle.textContent = "html.andpy-hide-spaces .cm-highlightSpace { background-image: none !important; }html.andpy-hide-spaces .cm-highlightTab { background-image: none !important; opacity: 0; }";
+      spaceStyle.textContent = "html.andpy-hide-spaces .andpy-space-dot { background-image: none !important; }";
       document.head.appendChild(spaceStyle);
       applyShowSpaces();
       var extensions = [
@@ -23746,7 +23850,7 @@
         highlightActiveLineGutter(),
         highlightActiveLine(),
         highlightSpecialChars(),
-        highlightWhitespace(),
+        andpySpaceDots,
         history(),
         drawSelection(),
         dropCursor(),
@@ -23757,7 +23861,7 @@
         closeBrackets(),
         python(),
         andpyAutocomplete,
-        andpyGuidePlugin,
+        andpyIndentGuides,
         syntaxHighlighting(oneDarkHighlightStyle),
         EditorView.contentAttributes.of({
           autocorrect: "off",
@@ -23832,7 +23936,6 @@
       }
       setupSymbolBar();
       fitToWindow();
-      setTimeout(updateIndentGuides, 0);
       window.AndPyEditor = {
         setTextBase64: function(base64) {
           view.setState(
@@ -23862,6 +23965,32 @@
           showSpaces = !!value;
           applyShowSpaces();
           AppLogGuard("show_spaces=" + showSpaces);
+        },
+        setCompletionSettings: function(json) {
+          try {
+            var cfg = typeof json === "string" ? JSON.parse(json) : json;
+            if (cfg && typeof cfg === "object") {
+              completionEnabled = cfg.enabled !== false;
+              completionScope = {
+                stdlib: cfg.stdlib !== false,
+                thirdParty: cfg.thirdParty !== false,
+                snippets: cfg.snippets !== false,
+                local: cfg.local !== false
+              };
+            }
+            if (!completionEnabled) {
+              try {
+                closeCompletion(view);
+              } catch (e) {
+              }
+            }
+            view.dispatch({
+              effects: completionCompartment.reconfigure(makeAutocompleteExtension())
+            });
+            AppLogGuard("completion settings: enabled=" + completionEnabled + ", stdlib=" + completionScope.stdlib + ", thirdParty=" + completionScope.thirdParty + ", snippets=" + completionScope.snippets + ", local=" + completionScope.local);
+          } catch (e) {
+            AppLogGuard("completion settings failed: " + (e && e.message || e));
+          }
         }
       };
       window.__andpyView = view;
