@@ -107,6 +107,7 @@ private const val WELCOME_LOG =
     "AndPy 终端\n" +
         "本地模式：Android /system/bin/sh + 内置 Python 3.14 + pip\n" +
         "示例：python main.py    pip install requests    ls -la\n" +
+        "程序运行时可继续输入并发送到程序输入（stdin），或点“停止”结束\n" +
         "日志目录：/sdcard/Android/data/canner.andpy/files/logs/\n" +
         "备份目录：/sdcard/Android/data/canner.andpy/files/backups/\n\n"
 
@@ -414,7 +415,30 @@ private fun MainScreen(runtime: PythonRuntime) {
 
     fun sendTerminal() {
         val cmd = normalizeTerminalCommand(command.trim())
-        if (cmd.isEmpty() || running) return
+        if (cmd.isEmpty()) return
+        if (running) {
+            val proc = currentProcess
+            if (terminalMode == TerminalMode.LOCAL && proc != null) {
+                // 本地程序运行中：把这一行写到它的 stdin，Python 的 input() 等会立即收到。
+                command = ""
+                appendTerm("$cmd\n")
+                AppLog.log("shell", "stdin: $cmd")
+                scope.launch(Dispatchers.IO) {
+                    try {
+                        proc.outputStream.write((cmd + "\n").toByteArray(Charsets.UTF_8))
+                        proc.outputStream.flush()
+                    } catch (e: Exception) {
+                        AppLog.log("shell", "stdin write failed: ${e.message}")
+                        withContext(Dispatchers.Main.immediate) {
+                            appendTerm("\n无法写入程序输入：${e.message}\n")
+                        }
+                    }
+                }
+            } else {
+                appendTerm("\n程序正在运行，请先等待结束或点“停止”；Termux 模式暂不支持发送输入。\n")
+            }
+            return
+        }
         command = ""
         if (terminalMode == TerminalMode.LOCAL) runLocal(cmd) else runTermux(cmd)
     }
@@ -856,12 +880,21 @@ private fun MainScreen(runtime: PythonRuntime) {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            val canSend = command.isNotBlank() &&
+                                (!running || (terminalMode == TerminalMode.LOCAL && currentProcess != null))
                             OutlinedTextField(
                                 value = command,
                                 onValueChange = { command = it },
                                 modifier = Modifier.weight(1f),
                                 singleLine = true,
-                                placeholder = { Text("输入命令…", fontSize = 13.sp) },
+                                placeholder = {
+                                    Text(
+                                        if (running && terminalMode == TerminalMode.LOCAL && currentProcess != null)
+                                            "输入内容并发送到程序…"
+                                        else "输入命令…",
+                                        fontSize = 13.sp
+                                    )
+                                },
                                 textStyle = MaterialTheme.typography.bodyMedium.copy(
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = 13.sp
@@ -871,9 +904,8 @@ private fun MainScreen(runtime: PythonRuntime) {
                             )
                             if (running) {
                                 OutlinedButton(onClick = { stopCurrent() }) { Text("停止") }
-                            } else {
-                                Button(onClick = { sendTerminal() }, enabled = command.isNotBlank()) { Text("发送") }
                             }
+                            Button(onClick = { sendTerminal() }, enabled = canSend) { Text("发送") }
                         }
                     }
                 }
