@@ -29,6 +29,10 @@ class PythonRuntime(private val context: Context) {
     val workspace = File(context.filesDir, "workspace")
     val pythonHome = File(context.filesDir, "python")
     val binDir = File(context.filesDir, "bin")
+    val configDir: File
+        get() = File(context.getExternalFilesDir(null) ?: context.filesDir, "config")
+    val completionConfig: File
+        get() = File(configDir, "completions.json")
     private val nativeLibDir = context.applicationInfo.nativeLibraryDir
     val launcher = File(nativeLibDir, "libandpy_python.so")
 
@@ -43,6 +47,7 @@ class PythonRuntime(private val context: Context) {
 
     private fun ensureInstalledLocked() {
         workspace.mkdirs()
+        ensureConfigDir()
 
         val marker = File(pythonHome, MARKER)
         val coreOk =
@@ -95,6 +100,40 @@ class PythonRuntime(private val context: Context) {
                 AppLog.log("runtime", "symlink $name failed: ${e.stackTraceToString()}")
                 throw IllegalStateException("无法创建 $name 命令: ${e.message}", e)
             }
+        }
+    }
+
+    /** Ensure the user-editable config directory and default completion dictionary exist. */
+    private fun ensureConfigDir() {
+        val dir = configDir
+        if (!dir.exists() && !dir.mkdirs()) {
+            AppLog.log("config", "cannot create config dir: ${dir.absolutePath}")
+            return
+        }
+        val target = completionConfig
+        if (!target.exists()) {
+            try {
+                context.assets.open("config/completions.json").use { input ->
+                    target.outputStream().use { out -> input.copyTo(out) }
+                }
+                AppLog.log("config", "copied default completions.json -> ${target.absolutePath}")
+            } catch (e: Exception) {
+                AppLog.log("config", "copy completions.json failed: ${e.stackTraceToString()}")
+            }
+        } else {
+            AppLog.log("config", "completions.json exists: ${target.absolutePath} (${target.length()} bytes)")
+        }
+    }
+
+    /** Read the completion dictionary text; falls back to the bundled asset. */
+    fun readCompletionConfig(): String {
+        val target = completionConfig
+        return try {
+            if (target.exists()) target.readText(Charsets.UTF_8)
+            else context.assets.open("config/completions.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } catch (e: Exception) {
+            AppLog.log("config", "read completions.json failed: ${e.message}")
+            ""
         }
     }
 

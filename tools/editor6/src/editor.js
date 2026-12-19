@@ -7,7 +7,8 @@ import {
   highlightActiveLineGutter,
   drawSelection,
   dropCursor,
-  highlightSpecialChars
+  highlightSpecialChars,
+  highlightWhitespace
 } from "@codemirror/view";
 import {
   defaultKeymap,
@@ -17,6 +18,7 @@ import {
   undo,
   redo,
   indentMore,
+  indentLess,
   insertTab
 } from "@codemirror/commands";
 import { python } from "@codemirror/lang-python";
@@ -104,6 +106,22 @@ import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
         ".cm-activeLine": {
           backgroundColor: "#182233",
           boxShadow: "inset 2px 0 0 #3B5BDB"
+        },
+        ".cm-highlightSpace": {
+          backgroundImage: "radial-gradient(circle at 50% 58%, rgba(214,222,232,0.38) 0.11em, transparent 0.14em)",
+          backgroundSize: "1ch 100%",
+          backgroundRepeat: "repeat-x",
+          backgroundPosition: "0 0"
+        },
+        ".cm-highlightTab": {
+          backgroundImage: "url('data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"20\"><path stroke=\"%2352606D\" stroke-width=\"1\" fill=\"none\" d=\"M1 10H196L190 5M190 15L196 10M197 4L197 16\"/></svg>')",
+          backgroundSize: "auto 100%",
+          backgroundPosition: "right 90%",
+          backgroundRepeat: "no-repeat",
+          opacity: "0.8"
+        },
+        ".cm-trailingSpace": {
+          backgroundColor: "rgba(247,118,142,0.18)"
         },
         ".cm-activeLineGutter": {
           backgroundColor: "#11161D"
@@ -282,29 +300,157 @@ import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
       try { fixCaretAfterInsertion(update); } catch (e) { AppLogGuard("caret guard error: " + (e && e.stack || e)); }
     });
 
-    // Extra Python completion hints (snippets and common modules).
-    var pythonSnippets = [
-      snippetCompletion("def ${name}(${params}):\n    ${body}", { label: "def", type: "keyword", detail: "函数定义", boost: -5 }),
-      snippetCompletion("class ${ClassName}:\n    ${body}", { label: "class", type: "keyword", detail: "类定义", boost: -5 }),
-      snippetCompletion("if ${condition}:\n    ${body}", { label: "if", type: "keyword", detail: "if 语句", boost: -5 }),
-      snippetCompletion("for ${item} in ${iterable}:\n    ${body}", { label: "for", type: "keyword", detail: "for 循环", boost: -5 }),
-      snippetCompletion("while ${condition}:\n    ${body}", { label: "while", type: "keyword", detail: "while 循环", boost: -5 }),
-      snippetCompletion("try:\n    ${body}\nexcept ${Exception} as e:\n    ${handler}", { label: "try", type: "keyword", detail: "try/except", boost: -5 }),
-      snippetCompletion("with ${expr} as ${name}:\n    ${body}", { label: "with", type: "keyword", detail: "with 语句", boost: -5 }),
-      snippetCompletion("print(${value})", { label: "print", type: "function", detail: "打印输出", boost: 2 }),
-      snippetCompletion("input(${prompt})", { label: "input", type: "function", detail: "读取输入", boost: 2 })
+    // Completion dictionary. It is loaded at runtime from
+    // Android/data/canner.andpy/files/config/completions.json via
+    // AndPyEditor.setConfigBase64(). The built-in fallback below keeps the
+    // editor usable if the config file is missing or broken.
+    var defaultSnippets = [
+      { label: "def", template: "def ${name}(${params}):\n    ${body}", type: "keyword", detail: "函数定义", boost: 1 },
+      { label: "class", template: "class ${ClassName}:\n    ${body}", type: "keyword", detail: "类定义", boost: 1 },
+      { label: "if", template: "if ${condition}:\n    ${body}", type: "keyword", detail: "if 语句", boost: 1 },
+      { label: "for", template: "for ${item} in ${iterable}:\n    ${body}", type: "keyword", detail: "for 循环", boost: 1 },
+      { label: "while", template: "while ${condition}:\n    ${body}", type: "keyword", detail: "while 循环", boost: 1 },
+      { label: "print", template: "print(${value})", type: "function", detail: "打印输出", boost: 3 },
+      { label: "input", template: "input(${prompt})", type: "function", detail: "读取输入", boost: 3 }
     ];
+    var defaultModules = {
+      os: "操作系统接口", sys: "解释器与系统相关", math: "数学函数", json: "JSON 编解码",
+      time: "时间与计时", datetime: "日期与时间", random: "随机数", re: "正则表达式",
+      requests: "HTTP 请求库（第三方）", numpy: "数值计算库 numpy", pandas: "数据分析库 pandas"
+    };
+    var defaultMembers = {
+      os: { getcwd: "当前工作目录", listdir: "列出目录内容", mkdir: "创建目录", walk: "遍历目录树", getenv: "读取环境变量" },
+      requests: { get: "GET 请求", post: "POST 请求", put: "PUT 请求", delete: "DELETE 请求", Session: "会话类" },
+      numpy: { array: "创建数组", arange: "等差数组", zeros: "全 0 数组", ones: "全 1 数组", mean: "均值" },
+      pandas: { DataFrame: "二维数据表", Series: "一维序列", read_csv: "读 CSV", concat: "拼接" }
+    };
 
-    var pythonModules = ["os", "sys", "math", "json", "time", "random", "re", "datetime",
-      "pathlib", "subprocess", "collections", "itertools", "functools", "threading",
-      "sqlite3", "urllib", "ssl", "hashlib", "base64", "csv", "io", "shutil", "glob",
-      "logging", "typing"];
-    var moduleCompletions = pythonModules.map(function (name) {
-      return { label: name, type: "namespace", detail: "模块", boost: 1 };
-    });
+    var dictionary = {
+      modules: defaultModules,
+      words: [],
+      members: defaultMembers,
+      snippets: defaultSnippets
+    };
+    var builtSnippets = [];
+    var aliasMap = {
+      np: "numpy",
+      pd: "pandas",
+      plt: "matplotlib.pyplot",
+      sns: "seaborn",
+      px: "plotly.express",
+      go: "plotly.graph_objects",
+      cv2: "cv2",
+      bs4: "bs4"
+    };
+
+    function guessCompletionType(name, detail) {
+      if (/(类|class|对象|类型)$/i.test(detail || "")) return "class";
+      if (/^[A-Z]/.test(name)) return "class";
+      if (/模块/i.test(detail || "")) return "namespace";
+      if (/(常量|级别|键)/.test(detail || "")) return "constant";
+      if (/^K_/.test(name)) return "constant";
+      return "function";
+    }
+
+    function buildDictionary(cfg) {
+      if (!cfg || typeof cfg !== "object") return dictionary;
+      var modules = cfg.modules && typeof cfg.modules === "object" ? cfg.modules : defaultModules;
+      var members = cfg.members && typeof cfg.members === "object" ? cfg.members : defaultMembers;
+      var words = Array.isArray(cfg.words) ? cfg.words : [];
+      var snippets = Array.isArray(cfg.snippets) ? cfg.snippets : defaultSnippets;
+      var built = [];
+      for (var i = 0; i < snippets.length; i++) {
+        var sp = snippets[i];
+        if (!sp || !sp.label || !sp.template) continue;
+        try {
+          built.push(snippetCompletion(sp.template, {
+            label: sp.label,
+            type: sp.type || "keyword",
+            detail: sp.detail || "",
+            boost: typeof sp.boost === "number" ? sp.boost : 0
+          }));
+        } catch (e) {
+          // skip malformed snippet
+        }
+      }
+      builtSnippets = built;
+      return { modules: modules, words: words, members: members, snippets: snippets };
+    }
+
+    function parseAliases(docText) {
+      var aliases = {};
+      var re = /(?:^|\n)[ \t]*import[ \t]+([A-Za-z_][\w.]*)(?:[ \t]+as[ \t]+([A-Za-z_]\w*))?/g;
+      var m;
+      while ((m = re.exec(docText))) {
+        aliases[m[2] || m[1].split(".")[0]] = m[1];
+      }
+      var re2 = /(?:^|\n)[ \t]*from[ \t]+([A-Za-z_][\w.]*)[ \t]+import[ \t]+([A-Za-z_]\w*)(?:[ \t]+as[ \t]+([A-Za-z_]\w*))?/g;
+      while ((m = re2.exec(docText))) {
+        // e.g. "from PIL import Image": Image.Image? We don't know members by class,
+        // but use module as base only when the name matches nothing.
+        if (m[3]) aliases[m[3]] = m[1];
+      }
+      return aliases;
+    }
+
+    function memberOptionsFor(base, prefix, docText) {
+      var resolved = aliasMap[base] || base;
+      if (!dictionary.members[resolved]) {
+        var parsed = parseAliases(docText);
+        if (parsed[base]) resolved = parsed[base];
+      }
+      var memberMap = dictionary.members[resolved];
+      if (!memberMap) {
+        // Common case: a class imported directly, e.g. "from requests import Session"
+        // or "Session()". Fall back to matching unique member maps by suffix.
+        var candidates = [];
+        var keys = Object.keys(dictionary.members);
+        for (var k = 0; k < keys.length; k++) {
+          var last = keys[k].split(".").pop();
+          if (last === base) {
+            memberMap = dictionary.members[keys[k]];
+            break;
+          }
+        }
+      }
+      if (!memberMap) return null;
+      var lower = (prefix || "").toLowerCase();
+      var opts = [];
+      for (var name in memberMap) {
+        if (!Object.prototype.hasOwnProperty.call(memberMap, name)) continue;
+        if (lower && name.toLowerCase().indexOf(lower) !== 0) continue;
+        var detail = memberMap[name];
+        opts.push({
+          label: name,
+          type: guessCompletionType(name, detail),
+          detail: detail,
+          boost: 2
+        });
+      }
+      return opts;
+    }
 
     // Complete names visible in the current file, keywords/modules, and snippets.
     function andpyPythonCompletions(context) {
+      var docText = context.state.doc.toString();
+      var before = context.state.sliceDoc(Math.max(0, context.pos - 160), context.pos);
+
+      // Member completion: e.g. "requests.ge", "np.ar", "os.path.jo"
+      var mm = /([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)?$/.exec(before);
+      if (mm) {
+        var base = mm[1];
+        var memberPrefix = mm[2] || "";
+        var memberOpts = memberOptionsFor(base, memberPrefix, docText);
+        if (memberOpts && memberOpts.length) {
+          return {
+            from: context.pos - memberPrefix.length,
+            options: memberOpts,
+            validFor: /^[A-Za-z_][A-Za-z0-9_]*$/
+          };
+        }
+        if (!context.explicit) return null;
+      }
+
       var word = context.matchBefore(/[A-Za-z_][A-Za-z0-9_]*/);
       if (!word && !context.explicit) return null;
       var from = word ? word.from : context.pos;
@@ -312,17 +458,28 @@ import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
 
       var candidates = [];
       var seen = Object.create(null);
-      function add(list) {
+      function add(list, filterByPrefix) {
+        if (!list) return;
         for (var i = 0; i < list.length; i++) {
           var item = list[i];
-          if (!item || seen[item.label]) continue;
+          if (!item || !item.label || seen[item.label]) continue;
           seen[item.label] = true;
-          if (prefix && item.label.toLowerCase().indexOf(prefix) !== 0) continue;
+          if (filterByPrefix !== false && prefix && item.label.toLowerCase().indexOf(prefix) !== 0) continue;
           candidates.push(item);
         }
       }
 
-      // 1. Python built-in globals/keywords (from @codemirror/lang-python).
+      // 1. Snippets (from config).
+      add(builtSnippets);
+      // 2. Our module / word dictionary (from config).
+      var modList = [];
+      for (var modName in dictionary.modules) {
+        if (!Object.prototype.hasOwnProperty.call(dictionary.modules, modName)) continue;
+        modList.push({ label: modName, type: "namespace", detail: dictionary.modules[modName], boost: 1 });
+      }
+      add(modList);
+      add(dictionary.words);
+      // 3. Python built-in globals/keywords (from @codemirror/lang-python).
       try {
         var data = context.state.languageDataAt("autocomplete", context.pos);
         for (var d = 0; d < data.length; d++) {
@@ -332,27 +489,28 @@ import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
       } catch (e) {
         // ignore, fall back to custom lists
       }
-      // 2. Our snippets and module names.
-      add(pythonSnippets);
-      add(moduleCompletions);
-      // 3. Names that already appear in the file (variables, defs, classes, imports).
-      var text = context.state.doc.toString();
+      // 4. Names that already appear in the file (variables, defs, classes, imports).
       var re = /\b[A-Za-z_][A-Za-z0-9_]*\b/g;
       var m;
       var local = [];
       var localSeen = Object.create(null);
-      while ((m = re.exec(text))) {
+      while ((m = re.exec(docText))) {
         var name = m[0];
         if (localSeen[name]) continue;
         localSeen[name] = true;
         if (name === "def" || name === "class" || name === "if" || name === "for" || name === "while") continue;
+        // Never suggest the very token the user is currently typing.
+        if (word && name === word.text) continue;
         local.push({ label: name, type: "variable", detail: "文件中", boost: -1 });
       }
-      add(local);
-
+      // Put locals after dictionary but avoid giant explicit lists.
+      if (local.length > 0) add(local);
+      if (candidates.length > 400) candidates = candidates.slice(0, 400);
       if (!candidates.length) return null;
       return { from: from, options: candidates, validFor: /^[A-Za-z_][A-Za-z0-9_]*$/ };
     }
+
+    dictionary = buildDictionary(dictionary);
 
     var andpyAutocomplete = autocompletion({
       activateOnTyping: true,
@@ -363,44 +521,68 @@ import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
       icons: true
     });
 
-    // Faint indentation guides + trailing whitespace hint + stronger current line.
+    // Faint indentation guides (left-side vertical lines at each 4-space level)
+    // and stronger current-line highlight.
     var INDENT_CHARS = 4;
+    function leadingSpaces(text) {
+      var n = 0;
+      for (var c = 0; c < text.length; c++) {
+        if (text[c] === " ") n++;
+        else if (text[c] === "\t") n += INDENT_CHARS;
+        else break;
+      }
+      return n;
+    }
     function updateIndentGuides() {
       if (!view) return;
       var content = view.contentDOM;
       if (!content) return;
       var lines = content.querySelectorAll(".cm-line");
+      var infos = [];
       for (var i = 0; i < lines.length; i++) {
-        var lineEl = lines[i];
-        var text = lineEl.textContent || "";
-        var leading = 0;
-        for (var c = 0; c < text.length; c++) {
-          if (text[c] === " ") leading++;
-          else if (text[c] === "\t") leading += INDENT_CHARS;
-          else break;
+        var text = lines[i].textContent || "";
+        infos.push({ el: lines[i], text: text, leading: leadingSpaces(text), blank: text.trim().length === 0 });
+      }
+      // A blank line inside an indented block belongs to the indentation of the
+      // following non-blank line (or the preceding one at EOF), so the guide
+      // continues through empty lines without a gap.
+      for (var b = 0; b < infos.length; b++) {
+        if (!infos[b].blank) continue;
+        var next = b + 1;
+        while (next < infos.length && infos[next].blank) next++;
+        if (next < infos.length && infos[next].leading >= INDENT_CHARS) {
+          infos[b].leading = infos[next].leading;
+        } else {
+          var prev = b - 1;
+          while (prev >= 0 && infos[prev].blank) prev--;
+          if (prev >= 0 && infos[prev].leading >= INDENT_CHARS && b === infos.length - 1) {
+            infos[b].leading = infos[prev].leading;
+          }
         }
-        // Guide at the end of the leading whitespace only; empty/blank lines get none.
-        if (leading >= INDENT_CHARS && text.trim().length > 0) {
-          // Each guide sits at 4ch, 8ch, ... (use ch units so font zoom scales).
-          var stops = [];
-          for (var level = INDENT_CHARS; level < leading; level += INDENT_CHARS) {
-            stops.push("transparent " + level + "ch");
-            stops.push("#26344A " + level + "ch");
-            stops.push("#26344A " + (level + 0.06) + "ch");
-          }
-          if (stops.length) {
-            lineEl.style.backgroundImage =
-              "linear-gradient(to right, " + stops.join(", ") + ", transparent " + (leading + 1) + "ch)";
-            lineEl.style.backgroundRepeat = "no-repeat";
-            lineEl.style.backgroundPosition = "0 0";
-          } else {
-            lineEl.style.backgroundImage = "";
-          }
+      }
+      for (var k = 0; k < infos.length; k++) {
+        var info = infos[k];
+        var lineEl = info.el;
+        var stops = [];
+        for (var level = INDENT_CHARS; level <= info.leading; level += INDENT_CHARS) {
+          stops.push("transparent " + (level - 0.06) + "ch");
+          stops.push("rgba(124,156,255,0.30) " + (level - 0.06) + "ch");
+          stops.push("rgba(124,156,255,0.30) " + (level + 0.02) + "ch");
+          stops.push("transparent " + (level + 0.02) + "ch");
+        }
+        if (stops.length) {
+          lineEl.style.backgroundImage =
+            "linear-gradient(to right, " + stops.join(", ") + "), none";
+          lineEl.style.backgroundImage =
+            "linear-gradient(to right, " + stops.join(", ") + ")";
+          lineEl.style.backgroundRepeat = "no-repeat";
+          lineEl.style.backgroundPosition = "0 0";
+          lineEl.style.backgroundSize = "100% 100%";
         } else {
           lineEl.style.backgroundImage = "";
+          lineEl.style.backgroundSize = "";
         }
-        // Mark trailing spaces subtly.
-        var trailing = /\s+$/.test(text) && text.trim().length > 0;
+        var trailing = /\s+$/.test(info.text) && !info.blank;
         lineEl.classList.toggle("andpy-trailing-space", trailing);
       }
     }
@@ -411,11 +593,27 @@ import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
       }
     });
 
+    var showSpaces = true;
+    function applyShowSpaces() {
+      try {
+        document.documentElement.classList.toggle("andpy-hide-spaces", !showSpaces);
+      } catch (e) {
+        // ignore
+      }
+    }
+    var spaceStyle = document.createElement("style");
+    spaceStyle.textContent =
+      "html.andpy-hide-spaces .cm-highlightSpace { background-image: none !important; }" +
+      "html.andpy-hide-spaces .cm-highlightTab { background-image: none !important; opacity: 0; }";
+    document.head.appendChild(spaceStyle);
+    applyShowSpaces();
+
     var extensions = [
       lineNumbers(),
       highlightActiveLineGutter(),
       highlightActiveLine(),
       highlightSpecialChars(),
+      highlightWhitespace(),
       history(),
       drawSelection(),
       dropCursor(),
@@ -440,7 +638,7 @@ import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
         ...completionKeymap,
         ...defaultKeymap,
         ...historyKeymap,
-        indentWithTab
+        { key: "Tab", run: function (v) { return acceptCompletion(v) || insertTab(v); }, shift: indentLess }
       ]),
       androidCaretGuard,
       andpyTheme
@@ -583,7 +781,11 @@ import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
       var commands = {
         undo: undo,
         redo: redo,
-        insertTab: insertTab,
+        insertTab: function (v) {
+          // When the completion popup is open, the Tab button accepts the first item.
+          if (acceptCompletion(v)) return;
+          insertTab(v);
+        },
         indentMore: indentMore
       };
 
@@ -691,6 +893,23 @@ import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
       },
       focus: function () {
         view.focus();
+      },
+      setConfigBase64: function (base64) {
+        try {
+          var cfg = JSON.parse(decode(base64));
+          dictionary = buildDictionary(cfg);
+          AppLogGuard("dictionary loaded: modules=" + Object.keys(dictionary.modules).length +
+            ", memberGroups=" + Object.keys(dictionary.members).length +
+            ", snippets=" + builtSnippets.length +
+            ", words=" + dictionary.words.length);
+        } catch (e) {
+          AppLogGuard("config load failed: " + (e && e.message || e));
+        }
+      },
+      setShowSpaces: function (value) {
+        showSpaces = !!value;
+        applyShowSpaces();
+        AppLogGuard("show_spaces=" + showSpaces);
       }
     };
 

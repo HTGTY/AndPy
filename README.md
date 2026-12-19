@@ -220,9 +220,28 @@ v0.6.0（P1 高亮提示增强）：
   - 每行按 4 空格缩进层级绘制淡色缩进参考线（用 `ch` 单位，随字号缩放）
   - 行尾空格有淡色标记类 `andpy-trailing-space`
 
+v0.6.1（补全/显示优化）：
+
+- **Tab 接受补全**：候选面板打开时，键盘 Tab 或符号栏的 `Tab` 按钮接受第一项；没有候选时保留缩进插入
+- **空格显示为半透明圆点**：使用 CodeMirror `highlightWhitespace`，空格显示淡色 `·`、Tab 显示箭头
+  - 可在 `设置 → 显示 → 编辑器 → 显示空格符` 关闭，开关状态本地保存
+- **缩进引导线**：左侧按每 4 空格缩进层级绘制淡蓝色竖线，空行会延续上下块的缩进；当前行高亮加强
+- **补全词典改为配置文件**：应用启动/运行时把默认词典放在
+  `/sdcard/Android/data/canner.andpy/files/config/completions.json`
+  （已存在则不覆盖，直接读取用户修改版；损坏/缺失时回退到内置）
+  - 配置结构：`modules`（模块说明）、`words`（常用类/词条）、`members`（模块/类成员函数）、`snippets`（代码片段）
+  - 成员补全支持 `requests.ge`、`np.ar`、`pd.Da` 等（含别名 np/pd/plt/sns/px/go 和文件中 import 别名）
+  - 词典规模：186 个模块、约 2970 个成员函数/属性、28 个词条、20 个代码片段
+  - 覆盖标准库 + requests、numpy、pandas、flask、bs4、PIL、matplotlib（含 pyplot/axes/patches 等）、
+    turtle、tkinter、pygame、cv2、openpyxl、docx、sqlalchemy、pydantic、fastapi、aiohttp、httpx、
+    pytest、openai、torch、sklearn、scipy、seaborn、yaml、rich、pydub、moviepy、selenium、
+    playwright、网络/数据库/绘图/机器学习等常用第三方库函数
+- 设置入口：编辑器右上角 ⋮ → 设置（当前含 显示 → 编辑器 → 显示空格符，以及词典文件路径提示）
+- 编辑器源码在 `tools/editor6/`，资源内构建产物为 `app/src/main/assets/editor/app.js`
+
 ## 已知问题 / 下一步
 
-- v0.6.0 的自动补全/缩进提示需要真机确认
+- v0.6.1 的 Tab 补全、空格显示开关、缩进引导线与配置文件词典需要真机确认
 - 终端目前是“命令输入 + 实时输出”，不是完整 PTY；如需 vim/top 交互可后续加 PTY
 - 文件管理暂只支持应用工作区；后续加文件树、多标签、SAF 导入/导出（P2）
 - 首次启动解压标准库需几秒，可后续优化为 zipimport/预编译

@@ -13921,6 +13921,26 @@
   function highlightActiveLineGutter() {
     return activeLineGutterHighlighter;
   }
+  function matcher(decorator) {
+    return ViewPlugin.define((view) => ({
+      decorations: decorator.createDeco(view),
+      update(u) {
+        this.decorations = decorator.updateDeco(u, this.decorations);
+      }
+    }), {
+      decorations: (v) => v.decorations
+    });
+  }
+  var tabDeco = /* @__PURE__ */ Decoration.mark({ class: "cm-highlightTab" });
+  var spaceDeco = /* @__PURE__ */ Decoration.mark({ class: "cm-highlightSpace" });
+  var whitespaceHighlighter = /* @__PURE__ */ matcher(/* @__PURE__ */ new MatchDecorator({
+    regexp: /\t| /g,
+    decoration: (match) => match[0] == "	" ? tabDeco : spaceDeco,
+    boundary: /\S/
+  }));
+  function highlightWhitespace() {
+    return whitespaceHighlighter;
+  }
 
   // node_modules/@lezer/common/dist/index.js
   var DefaultBufferLength = 1024;
@@ -18624,7 +18644,6 @@
     { key: "Alt-A", mac: "Ctrl-A", run: toggleBlockComment },
     { key: "Ctrl-m", mac: "Shift-Alt-m", run: toggleTabFocusMode }
   ].concat(standardKeymap);
-  var indentWithTab = { key: "Tab", run: indentMore, shift: indentLess };
 
   // node_modules/@lezer/lr/dist/index.js
   var Stack = class _Stack {
@@ -21445,9 +21464,9 @@
           }
         } else {
           let pattern = state.sliceDoc(a.from, a.to), match;
-          let matcher = conf.filterStrict ? new StrictMatcher(pattern) : new FuzzyMatcher(pattern);
+          let matcher2 = conf.filterStrict ? new StrictMatcher(pattern) : new FuzzyMatcher(pattern);
           for (let option of a.result.options)
-            if (match = matcher.match(option.label)) {
+            if (match = matcher2.match(option.label)) {
               let matched = !option.displayLabel ? match.matched : getMatch ? getMatch(option, match.matched) : [];
               let score2 = match.score + (option.boost || 0);
               addOption(new Option(option, a.source, matched, score2));
@@ -23184,22 +23203,121 @@
           if (window.AndPyHost && window.AndPyHost.info) window.AndPyHost.info(message);
         } catch (e) {
         }
+      }, guessCompletionType = function(name2, detail) {
+        if (/(类|class|对象|类型)$/i.test(detail || "")) return "class";
+        if (/^[A-Z]/.test(name2)) return "class";
+        if (/模块/i.test(detail || "")) return "namespace";
+        if (/(常量|级别|键)/.test(detail || "")) return "constant";
+        if (/^K_/.test(name2)) return "constant";
+        return "function";
+      }, buildDictionary = function(cfg) {
+        if (!cfg || typeof cfg !== "object") return dictionary;
+        var modules = cfg.modules && typeof cfg.modules === "object" ? cfg.modules : defaultModules;
+        var members = cfg.members && typeof cfg.members === "object" ? cfg.members : defaultMembers;
+        var words = Array.isArray(cfg.words) ? cfg.words : [];
+        var snippets2 = Array.isArray(cfg.snippets) ? cfg.snippets : defaultSnippets;
+        var built = [];
+        for (var i2 = 0; i2 < snippets2.length; i2++) {
+          var sp = snippets2[i2];
+          if (!sp || !sp.label || !sp.template) continue;
+          try {
+            built.push(snippetCompletion(sp.template, {
+              label: sp.label,
+              type: sp.type || "keyword",
+              detail: sp.detail || "",
+              boost: typeof sp.boost === "number" ? sp.boost : 0
+            }));
+          } catch (e) {
+          }
+        }
+        builtSnippets = built;
+        return { modules, words, members, snippets: snippets2 };
+      }, parseAliases = function(docText) {
+        var aliases = {};
+        var re = /(?:^|\n)[ \t]*import[ \t]+([A-Za-z_][\w.]*)(?:[ \t]+as[ \t]+([A-Za-z_]\w*))?/g;
+        var m;
+        while (m = re.exec(docText)) {
+          aliases[m[2] || m[1].split(".")[0]] = m[1];
+        }
+        var re2 = /(?:^|\n)[ \t]*from[ \t]+([A-Za-z_][\w.]*)[ \t]+import[ \t]+([A-Za-z_]\w*)(?:[ \t]+as[ \t]+([A-Za-z_]\w*))?/g;
+        while (m = re2.exec(docText)) {
+          if (m[3]) aliases[m[3]] = m[1];
+        }
+        return aliases;
+      }, memberOptionsFor = function(base2, prefix, docText) {
+        var resolved = aliasMap[base2] || base2;
+        if (!dictionary.members[resolved]) {
+          var parsed = parseAliases(docText);
+          if (parsed[base2]) resolved = parsed[base2];
+        }
+        var memberMap = dictionary.members[resolved];
+        if (!memberMap) {
+          var candidates = [];
+          var keys = Object.keys(dictionary.members);
+          for (var k = 0; k < keys.length; k++) {
+            var last2 = keys[k].split(".").pop();
+            if (last2 === base2) {
+              memberMap = dictionary.members[keys[k]];
+              break;
+            }
+          }
+        }
+        if (!memberMap) return null;
+        var lower = (prefix || "").toLowerCase();
+        var opts = [];
+        for (var name2 in memberMap) {
+          if (!Object.prototype.hasOwnProperty.call(memberMap, name2)) continue;
+          if (lower && name2.toLowerCase().indexOf(lower) !== 0) continue;
+          var detail = memberMap[name2];
+          opts.push({
+            label: name2,
+            type: guessCompletionType(name2, detail),
+            detail,
+            boost: 2
+          });
+        }
+        return opts;
       }, andpyPythonCompletions = function(context) {
+        var docText = context.state.doc.toString();
+        var before = context.state.sliceDoc(Math.max(0, context.pos - 160), context.pos);
+        var mm = /([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)?$/.exec(before);
+        if (mm) {
+          var base2 = mm[1];
+          var memberPrefix = mm[2] || "";
+          var memberOpts = memberOptionsFor(base2, memberPrefix, docText);
+          if (memberOpts && memberOpts.length) {
+            return {
+              from: context.pos - memberPrefix.length,
+              options: memberOpts,
+              validFor: /^[A-Za-z_][A-Za-z0-9_]*$/
+            };
+          }
+          if (!context.explicit) return null;
+        }
         var word = context.matchBefore(/[A-Za-z_][A-Za-z0-9_]*/);
         if (!word && !context.explicit) return null;
         var from = word ? word.from : context.pos;
         var prefix = word ? word.text.toLowerCase() : "";
         var candidates = [];
         var seen = /* @__PURE__ */ Object.create(null);
-        function add(list) {
+        function add(list, filterByPrefix) {
+          if (!list) return;
           for (var i2 = 0; i2 < list.length; i2++) {
             var item = list[i2];
-            if (!item || seen[item.label]) continue;
+            if (!item || !item.label || seen[item.label]) continue;
             seen[item.label] = true;
-            if (prefix && item.label.toLowerCase().indexOf(prefix) !== 0) continue;
+            if (filterByPrefix !== false && prefix && item.label.toLowerCase().indexOf(prefix) !== 0) continue;
             candidates.push(item);
           }
         }
+        add(builtSnippets);
+        var modList = [];
+        for (var modName in dictionary.modules) {
+          if (!Object.prototype.hasOwnProperty.call(dictionary.modules, modName)) continue;
+          modList.push({ label: modName, type: "namespace", detail: dictionary.modules[modName], boost: 1 });
+        }
+        add(modList);
+        add(dictionary.words);
         try {
           var data = context.state.languageDataAt("autocomplete", context.pos);
           for (var d = 0; d < data.length; d++) {
@@ -23208,56 +23326,81 @@
           }
         } catch (e) {
         }
-        add(pythonSnippets);
-        add(moduleCompletions);
-        var text = context.state.doc.toString();
         var re = /\b[A-Za-z_][A-Za-z0-9_]*\b/g;
         var m;
         var local = [];
         var localSeen = /* @__PURE__ */ Object.create(null);
-        while (m = re.exec(text)) {
+        while (m = re.exec(docText)) {
           var name2 = m[0];
           if (localSeen[name2]) continue;
           localSeen[name2] = true;
           if (name2 === "def" || name2 === "class" || name2 === "if" || name2 === "for" || name2 === "while") continue;
+          if (word && name2 === word.text) continue;
           local.push({ label: name2, type: "variable", detail: "\u6587\u4EF6\u4E2D", boost: -1 });
         }
-        add(local);
+        if (local.length > 0) add(local);
+        if (candidates.length > 400) candidates = candidates.slice(0, 400);
         if (!candidates.length) return null;
         return { from, options: candidates, validFor: /^[A-Za-z_][A-Za-z0-9_]*$/ };
+      }, leadingSpaces = function(text) {
+        var n = 0;
+        for (var c = 0; c < text.length; c++) {
+          if (text[c] === " ") n++;
+          else if (text[c] === "	") n += INDENT_CHARS;
+          else break;
+        }
+        return n;
       }, updateIndentGuides = function() {
         if (!view) return;
         var content2 = view.contentDOM;
         if (!content2) return;
         var lines = content2.querySelectorAll(".cm-line");
+        var infos = [];
         for (var i2 = 0; i2 < lines.length; i2++) {
-          var lineEl = lines[i2];
-          var text = lineEl.textContent || "";
-          var leading = 0;
-          for (var c = 0; c < text.length; c++) {
-            if (text[c] === " ") leading++;
-            else if (text[c] === "	") leading += INDENT_CHARS;
-            else break;
+          var text = lines[i2].textContent || "";
+          infos.push({ el: lines[i2], text, leading: leadingSpaces(text), blank: text.trim().length === 0 });
+        }
+        for (var b = 0; b < infos.length; b++) {
+          if (!infos[b].blank) continue;
+          var next = b + 1;
+          while (next < infos.length && infos[next].blank) next++;
+          if (next < infos.length && infos[next].leading >= INDENT_CHARS) {
+            infos[b].leading = infos[next].leading;
+          } else {
+            var prev = b - 1;
+            while (prev >= 0 && infos[prev].blank) prev--;
+            if (prev >= 0 && infos[prev].leading >= INDENT_CHARS && b === infos.length - 1) {
+              infos[b].leading = infos[prev].leading;
+            }
           }
-          if (leading >= INDENT_CHARS && text.trim().length > 0) {
-            var stops = [];
-            for (var level = INDENT_CHARS; level < leading; level += INDENT_CHARS) {
-              stops.push("transparent " + level + "ch");
-              stops.push("#26344A " + level + "ch");
-              stops.push("#26344A " + (level + 0.06) + "ch");
-            }
-            if (stops.length) {
-              lineEl.style.backgroundImage = "linear-gradient(to right, " + stops.join(", ") + ", transparent " + (leading + 1) + "ch)";
-              lineEl.style.backgroundRepeat = "no-repeat";
-              lineEl.style.backgroundPosition = "0 0";
-            } else {
-              lineEl.style.backgroundImage = "";
-            }
+        }
+        for (var k = 0; k < infos.length; k++) {
+          var info = infos[k];
+          var lineEl = info.el;
+          var stops = [];
+          for (var level = INDENT_CHARS; level <= info.leading; level += INDENT_CHARS) {
+            stops.push("transparent " + (level - 0.06) + "ch");
+            stops.push("rgba(124,156,255,0.30) " + (level - 0.06) + "ch");
+            stops.push("rgba(124,156,255,0.30) " + (level + 0.02) + "ch");
+            stops.push("transparent " + (level + 0.02) + "ch");
+          }
+          if (stops.length) {
+            lineEl.style.backgroundImage = "linear-gradient(to right, " + stops.join(", ") + "), none";
+            lineEl.style.backgroundImage = "linear-gradient(to right, " + stops.join(", ") + ")";
+            lineEl.style.backgroundRepeat = "no-repeat";
+            lineEl.style.backgroundPosition = "0 0";
+            lineEl.style.backgroundSize = "100% 100%";
           } else {
             lineEl.style.backgroundImage = "";
+            lineEl.style.backgroundSize = "";
           }
-          var trailing = /\s+$/.test(text) && text.trim().length > 0;
+          var trailing = /\s+$/.test(info.text) && !info.blank;
           lineEl.classList.toggle("andpy-trailing-space", trailing);
+        }
+      }, applyShowSpaces = function() {
+        try {
+          document.documentElement.classList.toggle("andpy-hide-spaces", !showSpaces);
+        } catch (e) {
         }
       }, applyFont = function(size, persist) {
         currentFont = Math.max(10, Math.min(30, size));
@@ -23323,7 +23466,10 @@
         var commands = {
           undo,
           redo,
-          insertTab,
+          insertTab: function(v) {
+            if (acceptCompletion(v)) return;
+            insertTab(v);
+          },
           indentMore
         };
         items.forEach(function(item) {
@@ -23449,6 +23595,22 @@
             backgroundColor: "#182233",
             boxShadow: "inset 2px 0 0 #3B5BDB"
           },
+          ".cm-highlightSpace": {
+            backgroundImage: "radial-gradient(circle at 50% 58%, rgba(214,222,232,0.38) 0.11em, transparent 0.14em)",
+            backgroundSize: "1ch 100%",
+            backgroundRepeat: "repeat-x",
+            backgroundPosition: "0 0"
+          },
+          ".cm-highlightTab": {
+            backgroundImage: `url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="200" height="20"><path stroke="%2352606D" stroke-width="1" fill="none" d="M1 10H196L190 5M190 15L196 10M197 4L197 16"/></svg>')`,
+            backgroundSize: "auto 100%",
+            backgroundPosition: "right 90%",
+            backgroundRepeat: "no-repeat",
+            opacity: "0.8"
+          },
+          ".cm-trailingSpace": {
+            backgroundColor: "rgba(247,118,142,0.18)"
+          },
           ".cm-activeLineGutter": {
             backgroundColor: "#11161D"
           },
@@ -23514,47 +23676,52 @@
           AppLogGuard("caret guard error: " + (e && e.stack || e));
         }
       });
-      var pythonSnippets = [
-        snippetCompletion("def ${name}(${params}):\n    ${body}", { label: "def", type: "keyword", detail: "\u51FD\u6570\u5B9A\u4E49", boost: -5 }),
-        snippetCompletion("class ${ClassName}:\n    ${body}", { label: "class", type: "keyword", detail: "\u7C7B\u5B9A\u4E49", boost: -5 }),
-        snippetCompletion("if ${condition}:\n    ${body}", { label: "if", type: "keyword", detail: "if \u8BED\u53E5", boost: -5 }),
-        snippetCompletion("for ${item} in ${iterable}:\n    ${body}", { label: "for", type: "keyword", detail: "for \u5FAA\u73AF", boost: -5 }),
-        snippetCompletion("while ${condition}:\n    ${body}", { label: "while", type: "keyword", detail: "while \u5FAA\u73AF", boost: -5 }),
-        snippetCompletion("try:\n    ${body}\nexcept ${Exception} as e:\n    ${handler}", { label: "try", type: "keyword", detail: "try/except", boost: -5 }),
-        snippetCompletion("with ${expr} as ${name}:\n    ${body}", { label: "with", type: "keyword", detail: "with \u8BED\u53E5", boost: -5 }),
-        snippetCompletion("print(${value})", { label: "print", type: "function", detail: "\u6253\u5370\u8F93\u51FA", boost: 2 }),
-        snippetCompletion("input(${prompt})", { label: "input", type: "function", detail: "\u8BFB\u53D6\u8F93\u5165", boost: 2 })
+      var defaultSnippets = [
+        { label: "def", template: "def ${name}(${params}):\n    ${body}", type: "keyword", detail: "\u51FD\u6570\u5B9A\u4E49", boost: 1 },
+        { label: "class", template: "class ${ClassName}:\n    ${body}", type: "keyword", detail: "\u7C7B\u5B9A\u4E49", boost: 1 },
+        { label: "if", template: "if ${condition}:\n    ${body}", type: "keyword", detail: "if \u8BED\u53E5", boost: 1 },
+        { label: "for", template: "for ${item} in ${iterable}:\n    ${body}", type: "keyword", detail: "for \u5FAA\u73AF", boost: 1 },
+        { label: "while", template: "while ${condition}:\n    ${body}", type: "keyword", detail: "while \u5FAA\u73AF", boost: 1 },
+        { label: "print", template: "print(${value})", type: "function", detail: "\u6253\u5370\u8F93\u51FA", boost: 3 },
+        { label: "input", template: "input(${prompt})", type: "function", detail: "\u8BFB\u53D6\u8F93\u5165", boost: 3 }
       ];
-      var pythonModules = [
-        "os",
-        "sys",
-        "math",
-        "json",
-        "time",
-        "random",
-        "re",
-        "datetime",
-        "pathlib",
-        "subprocess",
-        "collections",
-        "itertools",
-        "functools",
-        "threading",
-        "sqlite3",
-        "urllib",
-        "ssl",
-        "hashlib",
-        "base64",
-        "csv",
-        "io",
-        "shutil",
-        "glob",
-        "logging",
-        "typing"
-      ];
-      var moduleCompletions = pythonModules.map(function(name2) {
-        return { label: name2, type: "namespace", detail: "\u6A21\u5757", boost: 1 };
-      });
+      var defaultModules = {
+        os: "\u64CD\u4F5C\u7CFB\u7EDF\u63A5\u53E3",
+        sys: "\u89E3\u91CA\u5668\u4E0E\u7CFB\u7EDF\u76F8\u5173",
+        math: "\u6570\u5B66\u51FD\u6570",
+        json: "JSON \u7F16\u89E3\u7801",
+        time: "\u65F6\u95F4\u4E0E\u8BA1\u65F6",
+        datetime: "\u65E5\u671F\u4E0E\u65F6\u95F4",
+        random: "\u968F\u673A\u6570",
+        re: "\u6B63\u5219\u8868\u8FBE\u5F0F",
+        requests: "HTTP \u8BF7\u6C42\u5E93\uFF08\u7B2C\u4E09\u65B9\uFF09",
+        numpy: "\u6570\u503C\u8BA1\u7B97\u5E93 numpy",
+        pandas: "\u6570\u636E\u5206\u6790\u5E93 pandas"
+      };
+      var defaultMembers = {
+        os: { getcwd: "\u5F53\u524D\u5DE5\u4F5C\u76EE\u5F55", listdir: "\u5217\u51FA\u76EE\u5F55\u5185\u5BB9", mkdir: "\u521B\u5EFA\u76EE\u5F55", walk: "\u904D\u5386\u76EE\u5F55\u6811", getenv: "\u8BFB\u53D6\u73AF\u5883\u53D8\u91CF" },
+        requests: { get: "GET \u8BF7\u6C42", post: "POST \u8BF7\u6C42", put: "PUT \u8BF7\u6C42", delete: "DELETE \u8BF7\u6C42", Session: "\u4F1A\u8BDD\u7C7B" },
+        numpy: { array: "\u521B\u5EFA\u6570\u7EC4", arange: "\u7B49\u5DEE\u6570\u7EC4", zeros: "\u5168 0 \u6570\u7EC4", ones: "\u5168 1 \u6570\u7EC4", mean: "\u5747\u503C" },
+        pandas: { DataFrame: "\u4E8C\u7EF4\u6570\u636E\u8868", Series: "\u4E00\u7EF4\u5E8F\u5217", read_csv: "\u8BFB CSV", concat: "\u62FC\u63A5" }
+      };
+      var dictionary = {
+        modules: defaultModules,
+        words: [],
+        members: defaultMembers,
+        snippets: defaultSnippets
+      };
+      var builtSnippets = [];
+      var aliasMap = {
+        np: "numpy",
+        pd: "pandas",
+        plt: "matplotlib.pyplot",
+        sns: "seaborn",
+        px: "plotly.express",
+        go: "plotly.graph_objects",
+        cv2: "cv2",
+        bs4: "bs4"
+      };
+      dictionary = buildDictionary(dictionary);
       var andpyAutocomplete = autocompletion({
         activateOnTyping: true,
         activateOnTypingDelay: 150,
@@ -23569,11 +23736,17 @@
           updateIndentGuides();
         }
       });
+      var showSpaces = true;
+      var spaceStyle = document.createElement("style");
+      spaceStyle.textContent = "html.andpy-hide-spaces .cm-highlightSpace { background-image: none !important; }html.andpy-hide-spaces .cm-highlightTab { background-image: none !important; opacity: 0; }";
+      document.head.appendChild(spaceStyle);
+      applyShowSpaces();
       var extensions = [
         lineNumbers(),
         highlightActiveLineGutter(),
         highlightActiveLine(),
         highlightSpecialChars(),
+        highlightWhitespace(),
         history(),
         drawSelection(),
         dropCursor(),
@@ -23598,7 +23771,9 @@
           ...completionKeymap,
           ...defaultKeymap,
           ...historyKeymap,
-          indentWithTab
+          { key: "Tab", run: function(v) {
+            return acceptCompletion(v) || insertTab(v);
+          }, shift: indentLess }
         ]),
         androidCaretGuard,
         andpyTheme
@@ -23673,6 +23848,20 @@
         },
         focus: function() {
           view.focus();
+        },
+        setConfigBase64: function(base64) {
+          try {
+            var cfg = JSON.parse(decode(base64));
+            dictionary = buildDictionary(cfg);
+            AppLogGuard("dictionary loaded: modules=" + Object.keys(dictionary.modules).length + ", memberGroups=" + Object.keys(dictionary.members).length + ", snippets=" + builtSnippets.length + ", words=" + dictionary.words.length);
+          } catch (e) {
+            AppLogGuard("config load failed: " + (e && e.message || e));
+          }
+        },
+        setShowSpaces: function(value) {
+          showSpaces = !!value;
+          applyShowSpaces();
+          AppLogGuard("show_spaces=" + showSpaces);
         }
       };
       window.__andpyView = view;

@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.ClipData
 import android.content.Intent
+import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -61,6 +62,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -225,6 +227,9 @@ private fun MainScreen(runtime: PythonRuntime) {
     var menuOpen by remember { mutableStateOf(false) }
     var showFiles by remember { mutableStateOf(false) }
     var newFileName by remember { mutableStateOf("") }
+    var showSettings by remember { mutableStateOf(false) }
+    val prefs = remember { context.getSharedPreferences("andpy_prefs", Context.MODE_PRIVATE) }
+    var showSpaces by remember { mutableStateOf(prefs.getBoolean("show_spaces", true)) }
 
     var terminalLog by remember { mutableStateOf(WELCOME_LOG) }
     var command by remember { mutableStateOf("") }
@@ -242,6 +247,15 @@ private fun MainScreen(runtime: PythonRuntime) {
             AppLog.log("editor", "JS ready")
             // Only clear the loading-timeout hint. Real asset/JS errors stay visible.
             if (editorError?.startsWith("编辑器页面") == true) editorError = null
+        }
+        scope.launch {
+            val cfg = withContext(Dispatchers.IO) { runtime.readCompletionConfig() }
+            if (cfg.isNotEmpty()) {
+                holder.webView?.evaluateJavascript(
+                    "AndPyEditor.setConfigBase64('${encodeEditorBase64(cfg)}')", null
+                )
+            }
+            holder.webView?.evaluateJavascript("AndPyEditor.setShowSpaces($showSpaces)", null)
         }
     }
     editorHost.onError = { message ->
@@ -570,6 +584,13 @@ private fun MainScreen(runtime: PythonRuntime) {
             holder.webView?.evaluateJavascript(
                 "AndPyEditor.setTextBase64('${encodeEditorBase64(text)}')", null
             )
+            val cfg = withContext(Dispatchers.IO) { runtime.readCompletionConfig() }
+            if (cfg.isNotEmpty()) {
+                holder.webView?.evaluateJavascript(
+                    "AndPyEditor.setConfigBase64('${encodeEditorBase64(cfg)}')", null
+                )
+            }
+            holder.webView?.evaluateJavascript("AndPyEditor.setShowSpaces($showSpaces)", null)
         }
     }
 
@@ -672,6 +693,10 @@ private fun MainScreen(runtime: PythonRuntime) {
                                 DropdownMenuItem(
                                     text = { Text("在 Termux 中运行") },
                                     onClick = { menuOpen = false; runInTermux() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("设置") },
+                                    onClick = { menuOpen = false; showSettings = true }
                                 )
                             }
                         }
@@ -909,6 +934,64 @@ private fun MainScreen(runtime: PythonRuntime) {
                         }
                     }
                 }
+            }
+
+            if (showSettings) {
+                AlertDialog(
+                    onDismissRequest = { showSettings = false },
+                    title = { Text("设置") },
+                    text = {
+                        Column(Modifier.verticalScroll(rememberScrollState())) {
+                            Text(
+                                "显示",
+                                color = MaterialTheme.colorScheme.primary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                "编辑器",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 12.sp
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("显示空格符", fontSize = 14.sp)
+                                    Text(
+                                        "用半透明的点“·”显示空格位置",
+                                        color = Color(0xFF8B98A5),
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                Switch(
+                                    checked = showSpaces,
+                                    onCheckedChange = { checked ->
+                                        showSpaces = checked
+                                        prefs.edit().putBoolean("show_spaces", checked).apply()
+                                        holder.webView?.evaluateJavascript(
+                                            "AndPyEditor.setShowSpaces($checked)", null
+                                        )
+                                    }
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                "补全词典：/sdcard/Android/data/canner.andpy/files/config/completions.json\n" +
+                                    "修改后可重新打开编辑器或重启应用生效。",
+                                color = Color(0xFF8B98A5),
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showSettings = false }) { Text("关闭") }
+                    }
+                )
             }
 
             if (showFiles) {
