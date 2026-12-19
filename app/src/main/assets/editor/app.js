@@ -21553,34 +21553,66 @@
         if (!isAndroid || !view) return;
         var now = Date.now();
         if (update.docChanged) {
-          var ins = null;
+          var before = update.startState.selection.main;
+          var sel = update.state.selection.main;
+          var fromA = Infinity, toA = -1, fromB = Infinity, toB = -1, insLen = 0, count = 0;
           try {
-            update.changes.iterChanges(function(fromA, toA, fromB, toB, inserted) {
-              if (!ins && fromA === toA && inserted.length > 0) {
-                ins = { fromA, toA, fromB, toB };
-              } else {
-                ins = null;
+            update.changes.iterChanges(function(a0, a1, b0, b1, inserted) {
+              count++;
+              if (a0 < fromA) fromA = a0;
+              if (a1 > toA) toA = a1;
+              if (b0 < fromB) fromB = b0;
+              if (b1 > toB) toB = b1;
+              insLen += inserted.length;
+            });
+          } catch (e) {
+            return;
+          }
+          if (count > 0 && insLen > 0 && now - lastPointerTime > 600) {
+            var atCaret = before.empty && before.head >= fromA && before.head <= toA;
+            var suspicious = atCaret && sel.empty && sel.head <= fromB;
+            if (suspicious) {
+              var docLen = update.state.doc.length;
+              var expected = Math.min(toB, docLen);
+              if (expected !== sel.head && expected >= fromB) {
+                AppLogGuard(
+                  "caret guard (input) restoring " + expected + " (was " + sel.head + ", from=" + fromA + "-" + toA + ", new=" + fromB + "-" + toB + ", ins=" + insLen + ")"
+                );
+                setTimeout(function() {
+                  try {
+                    if (!view) return;
+                    var cur = view.state.selection.main;
+                    if (cur.head > fromB) return;
+                    view.dispatch({ selection: { anchor: expected }, userEvent: "select.caret-guard" });
+                  } catch (e) {
+                  }
+                }, 0);
+              }
+            }
+          }
+          var saved = null;
+          try {
+            update.changes.iterChanges(function(a0, a1, b0, b1, inserted) {
+              if (saved) {
+                saved = null;
+                return;
+              }
+              if (a0 === a1 && inserted.length > 0 && before.empty && before.head === a0) {
+                saved = { fromB: b0, toB: b1, time: now };
               }
             });
           } catch (e) {
-            ins = null;
+            saved = null;
           }
-          if (ins) {
-            var before = update.startState.selection.main;
-            if (before.empty && before.head === ins.fromA) {
-              lastInsert = { fromB: ins.fromB, toB: ins.toB, time: now };
-            } else {
-              lastInsert = null;
-            }
-          } else {
-            lastInsert = null;
-          }
+          lastInsert = saved;
+          return;
         }
-        if (!lastInsert || now - lastInsert.time > 800) return;
-        if (now - lastPointerTime < 800) return;
+        if (!lastInsert || now - lastInsert.time > 600) return;
+        if (now - lastPointerTime < 600) return;
         for (var ti = 0; ti < update.transactions.length; ti++) {
           var tr = update.transactions[ti];
           var ue = (tr.annotation(Transaction.userEvent) || "").toString();
+          if (ue === "select.caret-guard") return;
           if (!tr.docChanged && ue.indexOf("select") === 0) {
             lastInsert = null;
             return;
@@ -21589,7 +21621,6 @@
         var sel = update.state.selection.main;
         var movedBack = sel.head <= lastInsert.fromB && (sel.empty || sel.to <= lastInsert.fromB);
         if (!movedBack) return;
-        if (update.docChanged && update.state.doc.length === update.startState.doc.length) return;
         var saved = lastInsert;
         lastInsert = null;
         var target = saved.toB;
@@ -21604,7 +21635,7 @@
           AppLogGuard("caret guard restored " + target + " (was " + sel.head + ")");
           setTimeout(function() {
             try {
-              view.dispatch({ selection: { anchor: target } });
+              view.dispatch({ selection: { anchor: target }, userEvent: "select.caret-guard" });
             } catch (e) {
             }
           }, 0);

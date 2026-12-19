@@ -185,9 +185,19 @@ v0.5.1（编辑器光标修复）：
   同时尊重点按/方向键等显式选择操作
 - 诊断信息：日志里会出现 `[editor] diag: caret guard restored ...`
 
+参考开源项目 **Acode**（同样是在 Android WebView + CodeMirror 6 中编辑代码）：它的 Android
+`AppWebView` 默认启用 `NO_SUGGESTIONS_AGGRESSIVE` 键盘模式，在原生 `onCreateInputConnection`
+中设置 `TYPE_TEXT_FLAG_NO_SUGGESTIONS | TYPE_TEXT_VARIATION_VISIBLE_PASSWORD`，
+从源头上关闭输入法预测/自动纠错，避免预测文本与 WebView 光标互相干扰。
+
+v0.5.2：
+
+- 新增 `AndPyWebView`，在原生层禁用输入法联想/自动纠错（与 Acode 的默认键盘模式相同）
+- 保留 v0.5.1 的 JS 光标保护逻辑，并扩展为同时处理“DOM 变更被 WebView 报告为替换”的情况
+
 ## 已知问题 / 下一步
 
-- v0.5.1 的输入光标修复需要真机确认
+- v0.5.2 的输入光标修复需要真机确认
 - 终端目前是“命令输入 + 实时输出”，不是完整 PTY；如需 vim/top 交互可后续加 PTY
 - 文件管理暂只支持应用工作区；后续加文件树、多标签、SAF 导入/导出（P2）
 - 首次启动解压标准库需几秒，可后续优化为 zipimport/预编译

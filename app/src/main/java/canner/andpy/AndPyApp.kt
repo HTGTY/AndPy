@@ -690,7 +690,7 @@ private fun MainScreen(runtime: PythonRuntime) {
                                 modifier = Modifier.fillMaxSize(),
                                 factory = { ctx ->
                                     AppLog.log("editor", "creating WebView")
-                                    val wv = WebView(ctx).apply {
+                                    val wv = AndPyWebView(ctx).apply {
                                         settings.javaScriptEnabled = true
                                         settings.domStorageEnabled = true
                                         settings.allowFileAccess = true
