@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.view.View
 import android.view.ViewTreeObserver
 import android.util.Base64
 import android.webkit.ConsoleMessage
@@ -85,12 +86,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
 import kotlinx.coroutines.CancellationException
@@ -220,6 +223,7 @@ private fun BootstrapError(message: String, onRetry: () -> Unit) {
 private fun MainScreen(runtime: PythonRuntime) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
     val holder = remember { WebViewHolder() }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val editorHost = remember { EditorHost() }
@@ -594,17 +598,22 @@ private fun MainScreen(runtime: PythonRuntime) {
 
     fun switchScreen(target: AppScreen) {
         if (target == screen) return
-        if (screen == AppScreen.EDITOR) {
-            saveCurrent { screen = target }
-        } else {
-            screen = target
+        val from = screen
+        // Hide the keyboard/focus of the layer we are leaving so the newly
+        // visible layer starts clean.
+        try { focusManager.clearFocus(force = true) } catch (_: Exception) { }
+        // Switch immediately; save runs asynchronously and no longer depends on
+        // the WebView staying on screen (the editor WebView is kept alive now).
+        screen = target
+        if (from == AppScreen.EDITOR) {
+            saveCurrent()
         }
     }
 
     // Load the current file into CodeMirror whenever the editor page becomes ready
     // or the current file changes.
-    LaunchedEffect(loaded, jsReady, currentFile, screen) {
-        if (screen == AppScreen.EDITOR && loaded && jsReady) {
+    LaunchedEffect(loaded, jsReady, currentFile) {
+        if (loaded && jsReady) {
             val text = withContext(Dispatchers.IO) {
                 runCatching { runtime.readFile(currentFile) }.getOrDefault("")
             }
@@ -620,16 +629,6 @@ private fun MainScreen(runtime: PythonRuntime) {
             holder.webView?.evaluateJavascript("AndPyEditor.setShowSpaces($showSpaces)", null)
             holder.webView?.evaluateJavascript("AndPyEditor.setWrapLines($wrapLines)", null)
             pushCompletionSettings()
-        }
-    }
-
-    // The WebView is recreated when returning from the terminal; reset its state.
-    LaunchedEffect(screen) {
-        if (screen != AppScreen.EDITOR) {
-            loaded = false
-            jsReady = false
-            editorError = null
-            holder.webView = null
         }
     }
 
@@ -755,8 +754,15 @@ private fun MainScreen(runtime: PythonRuntime) {
         }
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding).background(EditorBg)) {
-            when (screen) {
-                AppScreen.EDITOR -> {
+            // Keep both layers composed. Switching tabs only changes z-order and
+            // alpha; the WebView is never detached/recreated, so CodeMirror state
+            // and terminal output/scroll position survive fast tab switching.
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .zIndex(if (screen == AppScreen.EDITOR) 2f else 0f)
+                    .graphicsLayer { alpha = if (screen == AppScreen.EDITOR) 1f else 0f }
+            ) {
                     val assetLoader = remember {
                         WebViewAssetLoader.Builder()
                             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
@@ -776,6 +782,7 @@ private fun MainScreen(runtime: PythonRuntime) {
                                         settings.builtInZoomControls = false
                                         settings.displayZoomControls = false
                                         setBackgroundColor(android.graphics.Color.parseColor("#0E1116"))
+                                        visibility = if (screen == AppScreen.EDITOR) View.VISIBLE else View.INVISIBLE
                                         addJavascriptInterface(editorHost, "AndPyHost")
                                         webChromeClient = object : WebChromeClient() {
                                             override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
@@ -839,7 +846,10 @@ private fun MainScreen(runtime: PythonRuntime) {
                                     )
                                     wv
                                 },
-                                update = { wv -> holder.webView = wv }
+                                update = { wv ->
+                                    holder.webView = wv
+                                    wv.visibility = if (screen == AppScreen.EDITOR) View.VISIBLE else View.INVISIBLE
+                                }
                             )
                         }
 
@@ -877,10 +887,15 @@ private fun MainScreen(runtime: PythonRuntime) {
                             }
                         }
                     }
-                }
+            }
 
-                AppScreen.TERMINAL -> {
-                    Column(
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .zIndex(if (screen == AppScreen.TERMINAL) 2f else 1f)
+                    .graphicsLayer { alpha = if (screen == AppScreen.TERMINAL) 1f else 0f }
+            ) {
+                Column(
                         Modifier.fillMaxSize().imePadding()
                     ) {
                         Row(
@@ -962,7 +977,6 @@ private fun MainScreen(runtime: PythonRuntime) {
                             Button(onClick = { sendTerminal() }, enabled = canSend) { Text("发送") }
                         }
                     }
-                }
             }
 
             val page = settingsPage
@@ -977,6 +991,7 @@ private fun MainScreen(runtime: PythonRuntime) {
                 Box(
                     Modifier
                         .fillMaxSize()
+                        .zIndex(3f)
                         .graphicsLayer {
                             alpha = anim.value
                             translationY = (1f - anim.value) * 24f
