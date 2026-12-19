@@ -1,4 +1,4 @@
-import { EditorState } from "@codemirror/state";
+import { EditorState, Transaction } from "@codemirror/state";
 import {
   EditorView,
   keymap,
@@ -110,6 +110,100 @@ import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
       { dark: true }
     );
 
+    // Work around a Chromium/WebView IME quirk on Android: when typing a
+    // space after a word that just got syntax-highlighted, restyling the DOM
+    // can make the browser put the caret before that word. If a plain
+    // insertion at the caret is followed by a selection that moved back to
+    // (or before) the insertion point, restore the caret to the end of the
+    // inserted text. Only on Android and never right after a touch.
+    var isAndroid = /Android/i.test(navigator.userAgent || "");
+    var lastPointerTime = 0;
+    var lastInsert = null;
+    try {
+      document.addEventListener("touchstart", function () { lastPointerTime = Date.now(); }, true);
+      document.addEventListener("mousedown", function () { lastPointerTime = Date.now(); }, true);
+    } catch (e) {
+      // ignore
+    }
+
+    function fixCaretAfterInsertion(update) {
+      if (!isAndroid || !view) return;
+      var now = Date.now();
+      if (update.docChanged) {
+        var ins = null;
+        try {
+          update.changes.iterChanges(function (fromA, toA, fromB, toB, inserted) {
+            if (!ins && fromA === toA && inserted.length > 0) {
+              ins = { fromA: fromA, toA: toA, fromB: fromB, toB: toB };
+            } else {
+              ins = null;
+            }
+          });
+        } catch (e) {
+          ins = null;
+        }
+        if (ins) {
+          var before = update.startState.selection.main;
+          // Only track insertions made at the current caret, not remote edits.
+          if (before.empty && before.head === ins.fromA) {
+            lastInsert = { fromB: ins.fromB, toB: ins.toB, time: now };
+          } else {
+            lastInsert = null;
+          }
+        } else {
+          lastInsert = null;
+        }
+      }
+      if (!lastInsert || now - lastInsert.time > 800) return;
+      if (now - lastPointerTime < 800) return;
+      // Explicit selection actions (tap, arrow keys, selection drag) win.
+      for (var ti = 0; ti < update.transactions.length; ti++) {
+        var tr = update.transactions[ti];
+        var ue = (tr.annotation(Transaction.userEvent) || "").toString();
+        if (!tr.docChanged && ue.indexOf("select") === 0) {
+          lastInsert = null;
+          return;
+        }
+      }
+      var sel = update.state.selection.main;
+      var movedBack = sel.head <= lastInsert.fromB && (sel.empty || sel.to <= lastInsert.fromB);
+      if (!movedBack) return;
+      if (update.docChanged && update.state.doc.length === update.startState.doc.length) return;
+      var saved = lastInsert;
+      lastInsert = null;
+      var target = saved.toB;
+      // Map the recorded end through any changes in this update.
+      if (update.docChanged) {
+        try {
+          target = update.changes.mapPos(saved.toB, 1);
+        } catch (e) {
+          target = saved.toB;
+        }
+      }
+      if (target >= 0 && target <= update.state.doc.length) {
+        AppLogGuard("caret guard restored " + target + " (was " + sel.head + ")");
+        setTimeout(function () {
+          try {
+            view.dispatch({ selection: { anchor: target } });
+          } catch (e) {
+            // ignore
+          }
+        }, 0);
+      }
+    }
+
+    function AppLogGuard(message) {
+      try {
+        if (window.AndPyHost && window.AndPyHost.info) window.AndPyHost.info(message);
+      } catch (e) {
+        // ignore
+      }
+    }
+
+    var androidCaretGuard = EditorView.updateListener.of(function (update) {
+      try { fixCaretAfterInsertion(update); } catch (e) { AppLogGuard("caret guard error: " + (e && e.stack || e)); }
+    });
+
     var extensions = [
       lineNumbers(),
       highlightActiveLineGutter(),
@@ -137,6 +231,7 @@ import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
         ...historyKeymap,
         indentWithTab
       ]),
+      androidCaretGuard,
       andpyTheme
     ];
 
@@ -386,6 +481,8 @@ import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
         view.focus();
       }
     };
+
+    window.__andpyView = view;
 
     if (window.AndPyHost && window.AndPyHost.ready) {
       window.AndPyHost.ready();

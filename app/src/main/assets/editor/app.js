@@ -21549,7 +21549,72 @@
     var view = null;
     var currentFont = 14;
     try {
-      let applyFont = function(size, persist) {
+      let fixCaretAfterInsertion = function(update) {
+        if (!isAndroid || !view) return;
+        var now = Date.now();
+        if (update.docChanged) {
+          var ins = null;
+          try {
+            update.changes.iterChanges(function(fromA, toA, fromB, toB, inserted) {
+              if (!ins && fromA === toA && inserted.length > 0) {
+                ins = { fromA, toA, fromB, toB };
+              } else {
+                ins = null;
+              }
+            });
+          } catch (e) {
+            ins = null;
+          }
+          if (ins) {
+            var before = update.startState.selection.main;
+            if (before.empty && before.head === ins.fromA) {
+              lastInsert = { fromB: ins.fromB, toB: ins.toB, time: now };
+            } else {
+              lastInsert = null;
+            }
+          } else {
+            lastInsert = null;
+          }
+        }
+        if (!lastInsert || now - lastInsert.time > 800) return;
+        if (now - lastPointerTime < 800) return;
+        for (var ti = 0; ti < update.transactions.length; ti++) {
+          var tr = update.transactions[ti];
+          var ue = (tr.annotation(Transaction.userEvent) || "").toString();
+          if (!tr.docChanged && ue.indexOf("select") === 0) {
+            lastInsert = null;
+            return;
+          }
+        }
+        var sel = update.state.selection.main;
+        var movedBack = sel.head <= lastInsert.fromB && (sel.empty || sel.to <= lastInsert.fromB);
+        if (!movedBack) return;
+        if (update.docChanged && update.state.doc.length === update.startState.doc.length) return;
+        var saved = lastInsert;
+        lastInsert = null;
+        var target = saved.toB;
+        if (update.docChanged) {
+          try {
+            target = update.changes.mapPos(saved.toB, 1);
+          } catch (e) {
+            target = saved.toB;
+          }
+        }
+        if (target >= 0 && target <= update.state.doc.length) {
+          AppLogGuard("caret guard restored " + target + " (was " + sel.head + ")");
+          setTimeout(function() {
+            try {
+              view.dispatch({ selection: { anchor: target } });
+            } catch (e) {
+            }
+          }, 0);
+        }
+      }, AppLogGuard = function(message) {
+        try {
+          if (window.AndPyHost && window.AndPyHost.info) window.AndPyHost.info(message);
+        } catch (e) {
+        }
+      }, applyFont = function(size, persist) {
         currentFont = Math.max(10, Math.min(30, size));
         document.documentElement.style.setProperty("--andpy-font-size", currentFont + "px");
         if (persist) {
@@ -21751,6 +21816,25 @@
         },
         { dark: true }
       );
+      var isAndroid = /Android/i.test(navigator.userAgent || "");
+      var lastPointerTime = 0;
+      var lastInsert = null;
+      try {
+        document.addEventListener("touchstart", function() {
+          lastPointerTime = Date.now();
+        }, true);
+        document.addEventListener("mousedown", function() {
+          lastPointerTime = Date.now();
+        }, true);
+      } catch (e) {
+      }
+      var androidCaretGuard = EditorView.updateListener.of(function(update) {
+        try {
+          fixCaretAfterInsertion(update);
+        } catch (e) {
+          AppLogGuard("caret guard error: " + (e && e.stack || e));
+        }
+      });
       var extensions = [
         lineNumbers(),
         highlightActiveLineGutter(),
@@ -21778,6 +21862,7 @@
           ...historyKeymap,
           indentWithTab
         ]),
+        androidCaretGuard,
         andpyTheme
       ];
       view = new EditorView({
@@ -21851,6 +21936,7 @@
           view.focus();
         }
       };
+      window.__andpyView = view;
       if (window.AndPyHost && window.AndPyHost.ready) {
         window.AndPyHost.ready();
       }
