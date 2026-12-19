@@ -21,6 +21,9 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -33,8 +36,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -77,6 +82,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -231,6 +237,7 @@ private fun MainScreen(runtime: PythonRuntime) {
     val prefs = remember { context.getSharedPreferences("andpy_prefs", Context.MODE_PRIVATE) }
     var settingsPage by remember { mutableStateOf<SettingsPage?>(null) }
     var showSpaces by remember { mutableStateOf(prefs.getBoolean("show_spaces", true)) }
+    var wrapLines by remember { mutableStateOf(prefs.getBoolean("wrap_lines", true)) }
     var completionEnabled by remember { mutableStateOf(prefs.getBoolean("completion_enabled", true)) }
     var completionStdlib by remember { mutableStateOf(prefs.getBoolean("completion_stdlib", true)) }
     var completionThirdParty by remember { mutableStateOf(prefs.getBoolean("completion_thirdparty", true)) }
@@ -274,6 +281,7 @@ private fun MainScreen(runtime: PythonRuntime) {
                 )
             }
             holder.webView?.evaluateJavascript("AndPyEditor.setShowSpaces($showSpaces)", null)
+            holder.webView?.evaluateJavascript("AndPyEditor.setWrapLines($wrapLines)", null)
             pushCompletionSettings()
         }
     }
@@ -610,6 +618,7 @@ private fun MainScreen(runtime: PythonRuntime) {
                 )
             }
             holder.webView?.evaluateJavascript("AndPyEditor.setShowSpaces($showSpaces)", null)
+            holder.webView?.evaluateJavascript("AndPyEditor.setWrapLines($wrapLines)", null)
             pushCompletionSettings()
         }
     }
@@ -958,12 +967,25 @@ private fun MainScreen(runtime: PythonRuntime) {
 
             val page = settingsPage
             if (page != null) {
-                // Full-screen settings UI, replacing the editor while open. The
-                // WebView stays alive underneath so editor state is preserved.
-                Box(Modifier.fillMaxSize().background(EditorBg)) {
+                // Full-screen settings UI with a small slide/fade animation.
+                // The WebView stays alive underneath so editor state is preserved.
+                val anim = remember { Animatable(1f) }
+                LaunchedEffect(page) {
+                    anim.snapTo(0f)
+                    anim.animateTo(1f, tween(durationMillis = 180, easing = FastOutSlowInEasing))
+                }
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            alpha = anim.value
+                            translationY = (1f - anim.value) * 24f
+                        }
+                        .background(EditorBg)
+                ) {
                     Column(Modifier.fillMaxSize()) {
                         Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
+                            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             TextButton(onClick = {
@@ -974,107 +996,135 @@ private fun MainScreen(runtime: PythonRuntime) {
                                     SettingsPage.COMPLETION -> SettingsPage.ROOT
                                 }
                             }) { Text("‹ 返回", fontSize = 15.sp) }
-                            Text(
+                            // Breadcrumb path. It scrolls horizontally if it is too
+                            // long for a narrow screen so it is never cut mid-word.
+                            Row(
+                                Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 when (page) {
-                                    SettingsPage.ROOT -> "设置"
-                                    SettingsPage.DISPLAY -> "显示"
-                                    SettingsPage.DISPLAY_EDITOR -> "编辑器"
-                                    SettingsPage.COMPLETION -> "代码补全"
-                                },
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 18.sp,
-                                modifier = Modifier.padding(start = 4.dp)
-                            )
-                        }
-                        when (page) {
-                            SettingsPage.ROOT -> SettingsRootPage(
-                                onDisplay = { settingsPage = SettingsPage.DISPLAY },
-                                onCompletion = { settingsPage = SettingsPage.COMPLETION }
-                            )
-                            SettingsPage.DISPLAY -> SettingsCategoryPage(
-                                cardTitle = "编辑器",
-                                cardSubtitle = "空格显示等编辑器显示选项",
-                                onClick = { settingsPage = SettingsPage.DISPLAY_EDITOR }
-                            )
-                            SettingsPage.DISPLAY_EDITOR -> {
-                                SettingsSwitchRow(
-                                    title = "显示空格符",
-                                    subtitle = "用半透明小圆点显示空格位置",
-                                    checked = showSpaces,
-                                    onChange = {
-                                        showSpaces = it
-                                        prefs.edit().putBoolean("show_spaces", it).apply()
-                                        holder.webView?.evaluateJavascript(
-                                            "AndPyEditor.setShowSpaces($it)", null
-                                        )
-                                    }
-                                )
+                                    SettingsPage.ROOT -> Text("设置", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                                    SettingsPage.DISPLAY -> SettingsBreadcrumb(listOf<Pair<String, (() -> Unit)?>>(
+                                        "设置" to { settingsPage = SettingsPage.ROOT },
+                                        "显示" to null
+                                    ))
+                                    SettingsPage.DISPLAY_EDITOR -> SettingsBreadcrumb(listOf<Pair<String, (() -> Unit)?>>(
+                                        "设置" to { settingsPage = SettingsPage.ROOT },
+                                        "显示" to { settingsPage = SettingsPage.DISPLAY },
+                                        "编辑器" to null
+                                    ))
+                                    SettingsPage.COMPLETION -> SettingsBreadcrumb(listOf<Pair<String, (() -> Unit)?>>(
+                                        "设置" to { settingsPage = SettingsPage.ROOT },
+                                        "代码补全" to null
+                                    ))
+                                }
                             }
-                            SettingsPage.COMPLETION -> {
-                                Column(Modifier.verticalScroll(rememberScrollState())) {
-                                    SettingsSwitchRow(
-                                        title = "启用代码补全",
-                                        subtitle = "关闭后输入时不再弹出补全提示",
-                                        checked = completionEnabled,
-                                        onChange = {
-                                            completionEnabled = it
-                                            prefs.edit().putBoolean("completion_enabled", it).apply()
-                                            pushCompletionSettings()
-                                        }
-                                    )
-                                    if (completionEnabled) {
-                                        SettingsSectionLabel("补全范围")
+                        }
+                        Box(Modifier.fillMaxSize()) {
+                            when (page) {
+                                SettingsPage.ROOT -> SettingsRootPage(
+                                    onDisplay = { settingsPage = SettingsPage.DISPLAY },
+                                    onCompletion = { settingsPage = SettingsPage.COMPLETION }
+                                )
+                                SettingsPage.DISPLAY -> SettingsCategoryPage(
+                                    cardTitle = "编辑器",
+                                    cardSubtitle = "空格、自动换行等编辑器显示选项",
+                                    onClick = { settingsPage = SettingsPage.DISPLAY_EDITOR }
+                                )
+                                SettingsPage.DISPLAY_EDITOR -> {
+                                    Column(Modifier.verticalScroll(rememberScrollState())) {
                                         SettingsSwitchRow(
-                                            title = "Python 标准库与关键字",
-                                            subtitle = "print、len、range 等内置名和标准库模块",
-                                            checked = completionStdlib,
+                                            title = "显示空格符",
+                                            subtitle = "用半透明小圆点显示空格位置",
+                                            checked = showSpaces,
                                             onChange = {
-                                                completionStdlib = it
-                                                prefs.edit().putBoolean("completion_stdlib", it).apply()
-                                                pushCompletionSettings()
+                                                showSpaces = it
+                                                prefs.edit().putBoolean("show_spaces", it).apply()
+                                                holder.webView?.evaluateJavascript(
+                                                    "AndPyEditor.setShowSpaces($it)", null
+                                                )
                                             }
                                         )
                                         SettingsSwitchRow(
-                                            title = "第三方库",
-                                            subtitle = "requests、numpy、pandas 等库及成员补全",
-                                            checked = completionThirdParty,
+                                            title = "自动换行",
+                                            subtitle = "开启后超出屏幕宽度的行自动折到下一行；关闭则横向滚动",
+                                            checked = wrapLines,
                                             onChange = {
-                                                completionThirdParty = it
-                                                prefs.edit().putBoolean("completion_thirdparty", it).apply()
-                                                pushCompletionSettings()
-                                            }
-                                        )
-                                        SettingsSwitchRow(
-                                            title = "代码片段",
-                                            subtitle = "def、for、if 等自动展开模板",
-                                            checked = completionSnippets,
-                                            onChange = {
-                                                completionSnippets = it
-                                                prefs.edit().putBoolean("completion_snippets", it).apply()
-                                                pushCompletionSettings()
-                                            }
-                                        )
-                                        SettingsSwitchRow(
-                                            title = "文件中的名字",
-                                            subtitle = "当前文件出现过的变量、函数、类名",
-                                            checked = completionLocal,
-                                            onChange = {
-                                                completionLocal = it
-                                                prefs.edit().putBoolean("completion_local", it).apply()
-                                                pushCompletionSettings()
+                                                wrapLines = it
+                                                prefs.edit().putBoolean("wrap_lines", it).apply()
+                                                holder.webView?.evaluateJavascript(
+                                                    "AndPyEditor.setWrapLines($it)", null
+                                                )
                                             }
                                         )
                                     }
-                                    Spacer(Modifier.height(12.dp))
-                                    Text(
-                                        "补全词典：/sdcard/Android/data/canner.andpy/files/config/completions.json\n" +
-                                            "可编辑此文件增删词条，修改后重启应用生效。",
-                                        color = Color(0xFF8B98A5),
-                                        fontSize = 11.sp,
-                                        lineHeight = 16.sp,
-                                        modifier = Modifier.padding(horizontal = 16.dp)
-                                    )
-                                    Spacer(Modifier.height(16.dp))
+                                }
+                                SettingsPage.COMPLETION -> {
+                                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                                        SettingsSwitchRow(
+                                            title = "启用代码补全",
+                                            subtitle = "关闭后输入时不再弹出补全提示",
+                                            checked = completionEnabled,
+                                            onChange = {
+                                                completionEnabled = it
+                                                prefs.edit().putBoolean("completion_enabled", it).apply()
+                                                pushCompletionSettings()
+                                            }
+                                        )
+                                        if (completionEnabled) {
+                                            SettingsSectionLabel("补全范围")
+                                            SettingsSwitchRow(
+                                                title = "Python 标准库与关键字",
+                                                subtitle = "print、len、range 等内置名和标准库模块",
+                                                checked = completionStdlib,
+                                                onChange = {
+                                                    completionStdlib = it
+                                                    prefs.edit().putBoolean("completion_stdlib", it).apply()
+                                                    pushCompletionSettings()
+                                                }
+                                            )
+                                            SettingsSwitchRow(
+                                                title = "第三方库",
+                                                subtitle = "requests、numpy、pandas 等库及成员补全",
+                                                checked = completionThirdParty,
+                                                onChange = {
+                                                    completionThirdParty = it
+                                                    prefs.edit().putBoolean("completion_thirdparty", it).apply()
+                                                    pushCompletionSettings()
+                                                }
+                                            )
+                                            SettingsSwitchRow(
+                                                title = "代码片段",
+                                                subtitle = "def、for、if 等自动展开模板",
+                                                checked = completionSnippets,
+                                                onChange = {
+                                                    completionSnippets = it
+                                                    prefs.edit().putBoolean("completion_snippets", it).apply()
+                                                    pushCompletionSettings()
+                                                }
+                                            )
+                                            SettingsSwitchRow(
+                                                title = "文件中的名字",
+                                                subtitle = "当前文件出现过的变量、函数、类名",
+                                                checked = completionLocal,
+                                                onChange = {
+                                                    completionLocal = it
+                                                    prefs.edit().putBoolean("completion_local", it).apply()
+                                                    pushCompletionSettings()
+                                                }
+                                            )
+                                        }
+                                        Spacer(Modifier.height(12.dp))
+                                        Text(
+                                            "补全词典：/sdcard/Android/data/canner.andpy/files/config/completions.json\n" +
+                                                "可编辑此文件增删词条，修改后重启应用生效。",
+                                            color = Color(0xFF8B98A5),
+                                            fontSize = 11.sp,
+                                            lineHeight = 16.sp,
+                                            modifier = Modifier.padding(horizontal = 16.dp)
+                                        )
+                                        Spacer(Modifier.height(16.dp))
+                                    }
                                 }
                             }
                         }
@@ -1186,6 +1236,36 @@ private suspend fun pump(input: InputStream, emit: (String) -> Unit) {
         }
     } catch (_: Exception) {
         // The process was killed or the pipe closed.
+    }
+}
+
+@Composable
+private fun SettingsBreadcrumb(items: List<Pair<String, (() -> Unit)?>>) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        items.forEachIndexed { index, item ->
+            if (index > 0) {
+                Text(
+                    ">",
+                    color = Color(0xFF52606D),
+                    fontSize = 15.sp,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+            }
+            val isLast = index == items.lastIndex
+            Text(
+                item.first,
+                fontSize = if (isLast) 17.sp else 14.sp,
+                fontWeight = if (isLast) FontWeight.Bold else FontWeight.Normal,
+                color = if (isLast) Color(0xFFE6EDF3) else Color(0xFF7AA2F7),
+                maxLines = 1,
+                softWrap = false,
+                modifier = if (item.second != null) {
+                    Modifier.clickable { item.second?.invoke() }.padding(vertical = 4.dp)
+                } else {
+                    Modifier.padding(vertical = 4.dp)
+                }
+            )
+        }
     }
 }
 

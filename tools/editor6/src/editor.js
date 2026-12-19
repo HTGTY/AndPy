@@ -1,4 +1,4 @@
-import { EditorState, Transaction, RangeSet, Compartment } from "@codemirror/state";
+import { EditorState, Transaction, RangeSet, Compartment, EditorSelection } from "@codemirror/state";
 import {
   EditorView,
   keymap,
@@ -704,6 +704,15 @@ import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
     document.head.appendChild(spaceStyle);
     applyShowSpaces();
 
+    var wrappingCompartment = new Compartment();
+    var wrapLines = true;
+    try {
+      var savedWrap = localStorage.getItem("andpy.wrapLines");
+      if (savedWrap === "false") wrapLines = false;
+    } catch (e) {
+      // ignore
+    }
+
     var extensions = [
       lineNumbers(),
       highlightActiveLineGutter(),
@@ -715,7 +724,7 @@ import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
       dropCursor(),
       EditorState.tabSize.of(4),
       indentUnit.of("    "),
-      EditorView.lineWrapping,
+      wrappingCompartment.of(wrapLines ? EditorView.lineWrapping : []),
       bracketMatching(),
       closeBrackets(),
       python(),
@@ -846,6 +855,62 @@ import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
 
     // Quick symbol bar. Touch handling is custom so tapping a symbol keeps the
     // editor's IME focus, while a horizontal drag still scrolls the bar.
+    function toggleComment(cm) {
+      var state = cm.state;
+      var main = state.selection.main;
+      if (main.empty) {
+        // No selection: insert a comment marker at the cursor.
+        cm.dispatch(state.replaceSelection("#"));
+        return;
+      }
+      var doc = state.doc;
+      var fromLine = doc.lineAt(main.from).number;
+      var toLine = doc.lineAt(main.to).number;
+      // Selection ends at the start of a line: do not include that extra line.
+      if (main.to > main.from && main.to === doc.line(toLine).from && toLine > fromLine) {
+        toLine--;
+      }
+      if (fromLine === toLine) {
+        // Single-line fragment: put "#" just before the first selected character.
+        var insertAt = main.from;
+        var anchor = main.anchor + 1;
+        var head = main.head + 1;
+        cm.dispatch({
+          changes: { from: insertAt, insert: "#" },
+          selection: EditorSelection.range(anchor, head)
+        });
+        return;
+      }
+      // Multi-line: toggle comment at start of each selected line.
+      var lines = [];
+      var allCommented = true;
+      for (var ln = fromLine; ln <= toLine; ln++) {
+        var line = doc.line(ln);
+        lines.push(line);
+        if (!/^\s*#/.test(line.text)) allCommented = false;
+      }
+      var changes = [];
+      if (allCommented) {
+        // Remove one leading "#" from each line (after indentation).
+        for (var i = 0; i < lines.length; i++) {
+          var m = /^(\s*)#/.exec(lines[i].text);
+          if (m) changes.push({ from: lines[i].from + m[1].length, to: lines[i].from + m[1].length + 1, insert: "" });
+        }
+      } else {
+        for (var j = 0; j < lines.length; j++) {
+          if (lines[j].text.length === 0) continue;
+          var mm = /^(\s*)/.exec(lines[j].text);
+          var pos = lines[j].from + mm[1].length;
+          changes.push({ from: pos, to: pos, insert: "#" });
+        }
+      }
+      if (!changes.length) return;
+      // Keep the selection mapped to the edited text so clicking # again
+      // toggles the same lines back.
+      var tr = cm.state.update({ changes: changes });
+      cm.dispatch(tr);
+    }
+
     function setupSymbolBar() {
       var bar = document.getElementById("symbols");
       if (!bar) return;
@@ -864,7 +929,7 @@ import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
         { kind: "insert", value: "\"", label: "\"" },
         { kind: "insert", value: "'", label: "'" },
         { kind: "insert", value: "=", label: "=" },
-        { kind: "insert", value: "#", label: "#" },
+        { kind: "comment", value: "#", label: "#", title: "注释/取消注释" },
         { kind: "insert", value: "+", label: "+" },
         { kind: "insert", value: "-", label: "-" },
         { kind: "insert", value: "*", label: "*" },
@@ -902,6 +967,8 @@ import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
         var value = button.dataset.value;
         if (kind === "insert") {
           view.dispatch(view.state.replaceSelection(value || ""));
+        } else if (kind === "comment") {
+          toggleComment(view);
         } else if (kind === "command") {
           var cmd = commands[value];
           if (cmd) cmd(view);
@@ -1005,6 +1072,19 @@ import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
         showSpaces = !!value;
         applyShowSpaces();
         AppLogGuard("show_spaces=" + showSpaces);
+      },
+      setWrapLines: function (value) {
+        wrapLines = !!value;
+        try {
+          localStorage.setItem("andpy.wrapLines", String(wrapLines));
+        } catch (e) {
+          // ignore
+        }
+        view.dispatch({
+          effects: wrappingCompartment.reconfigure(wrapLines ? EditorView.lineWrapping : [])
+        });
+        try { view.requestMeasure(); } catch (e) { /* ignore */ }
+        AppLogGuard("wrap_lines=" + wrapLines);
       },
       setCompletionSettings: function (json) {
         try {

@@ -23491,6 +23491,53 @@
         var dx = touches[0].clientX - touches[1].clientX;
         var dy = touches[0].clientY - touches[1].clientY;
         return Math.sqrt(dx * dx + dy * dy);
+      }, toggleComment2 = function(cm) {
+        var state = cm.state;
+        var main = state.selection.main;
+        if (main.empty) {
+          cm.dispatch(state.replaceSelection("#"));
+          return;
+        }
+        var doc2 = state.doc;
+        var fromLine = doc2.lineAt(main.from).number;
+        var toLine = doc2.lineAt(main.to).number;
+        if (main.to > main.from && main.to === doc2.line(toLine).from && toLine > fromLine) {
+          toLine--;
+        }
+        if (fromLine === toLine) {
+          var insertAt = main.from;
+          var anchor = main.anchor + 1;
+          var head = main.head + 1;
+          cm.dispatch({
+            changes: { from: insertAt, insert: "#" },
+            selection: EditorSelection.range(anchor, head)
+          });
+          return;
+        }
+        var lines = [];
+        var allCommented = true;
+        for (var ln = fromLine; ln <= toLine; ln++) {
+          var line = doc2.line(ln);
+          lines.push(line);
+          if (!/^\s*#/.test(line.text)) allCommented = false;
+        }
+        var changes = [];
+        if (allCommented) {
+          for (var i2 = 0; i2 < lines.length; i2++) {
+            var m = /^(\s*)#/.exec(lines[i2].text);
+            if (m) changes.push({ from: lines[i2].from + m[1].length, to: lines[i2].from + m[1].length + 1, insert: "" });
+          }
+        } else {
+          for (var j = 0; j < lines.length; j++) {
+            if (lines[j].text.length === 0) continue;
+            var mm = /^(\s*)/.exec(lines[j].text);
+            var pos = lines[j].from + mm[1].length;
+            changes.push({ from: pos, to: pos, insert: "#" });
+          }
+        }
+        if (!changes.length) return;
+        var tr = cm.state.update({ changes });
+        cm.dispatch(tr);
       }, setupSymbolBar = function() {
         var bar = document.getElementById("symbols");
         if (!bar) return;
@@ -23508,7 +23555,7 @@
           { kind: "insert", value: '"', label: '"' },
           { kind: "insert", value: "'", label: "'" },
           { kind: "insert", value: "=", label: "=" },
-          { kind: "insert", value: "#", label: "#" },
+          { kind: "comment", value: "#", label: "#", title: "\u6CE8\u91CA/\u53D6\u6D88\u6CE8\u91CA" },
           { kind: "insert", value: "+", label: "+" },
           { kind: "insert", value: "-", label: "-" },
           { kind: "insert", value: "*", label: "*" },
@@ -23542,6 +23589,8 @@
           var value = button.dataset.value;
           if (kind === "insert") {
             view.dispatch(view.state.replaceSelection(value || ""));
+          } else if (kind === "comment") {
+            toggleComment2(view);
           } else if (kind === "command") {
             var cmd2 = commands[value];
             if (cmd2) cmd2(view);
@@ -23845,6 +23894,13 @@
       spaceStyle.textContent = "html.andpy-hide-spaces .andpy-space-dot { background-image: none !important; }";
       document.head.appendChild(spaceStyle);
       applyShowSpaces();
+      var wrappingCompartment = new Compartment();
+      var wrapLines = true;
+      try {
+        var savedWrap = localStorage.getItem("andpy.wrapLines");
+        if (savedWrap === "false") wrapLines = false;
+      } catch (e) {
+      }
       var extensions = [
         lineNumbers(),
         highlightActiveLineGutter(),
@@ -23856,7 +23912,7 @@
         dropCursor(),
         EditorState.tabSize.of(4),
         indentUnit.of("    "),
-        EditorView.lineWrapping,
+        wrappingCompartment.of(wrapLines ? EditorView.lineWrapping : []),
         bracketMatching(),
         closeBrackets(),
         python(),
@@ -23965,6 +24021,21 @@
           showSpaces = !!value;
           applyShowSpaces();
           AppLogGuard("show_spaces=" + showSpaces);
+        },
+        setWrapLines: function(value) {
+          wrapLines = !!value;
+          try {
+            localStorage.setItem("andpy.wrapLines", String(wrapLines));
+          } catch (e) {
+          }
+          view.dispatch({
+            effects: wrappingCompartment.reconfigure(wrapLines ? EditorView.lineWrapping : [])
+          });
+          try {
+            view.requestMeasure();
+          } catch (e) {
+          }
+          AppLogGuard("wrap_lines=" + wrapLines);
         },
         setCompletionSettings: function(json) {
           try {
