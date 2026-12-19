@@ -85,7 +85,10 @@ class PythonRuntime(private val context: Context) {
         for (name in listOf("python", "python3", "pip", "pip3")) {
             val link = File(binDir, name)
             try {
-                if (link.exists() || link.absoluteFile.canonicalFile.exists()) link.delete()
+                // After an app update nativeLibraryDir changes (its path contains a
+                // build-specific suffix), so the old symlink can be dangling and
+                // File.exists() returns false. Always remove any existing entry first.
+                java.nio.file.Files.deleteIfExists(link.toPath())
                 Os.symlink(launcher.absolutePath, link.absolutePath)
             } catch (e: Exception) {
                 Log.e(TAG, "symlink $name failed", e)
