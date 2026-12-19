@@ -2,7 +2,9 @@ package canner.andpy
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.ClipData
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -44,6 +46,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -54,6 +57,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -87,6 +92,8 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONTokener
+import androidx.core.content.FileProvider
+import java.io.File
 import java.io.InputStream
 import java.io.InputStreamReader
 
@@ -100,7 +107,8 @@ private const val WELCOME_LOG =
     "AndPy 终端\n" +
         "本地模式：Android /system/bin/sh + 内置 Python 3.14 + pip\n" +
         "示例：python main.py    pip install requests    ls -la\n" +
-        "日志目录：/sdcard/Android/data/canner.andpy/files/logs/\n\n"
+        "日志目录：/sdcard/Android/data/canner.andpy/files/logs/\n" +
+        "备份目录：/sdcard/Android/data/canner.andpy/files/backups/\n\n"
 
 private class WebViewHolder {
     var webView: WebView? = null
@@ -162,11 +170,18 @@ fun AndPyApp(runtime: PythonRuntime) {
 
 @Composable
 private fun Splash() {
+    var tip by remember { mutableStateOf("首次启动需要解压标准库，请稍候") }
+    LaunchedEffect(Unit) {
+        delay(1500)
+        tip = "正在准备内置 Python 3.14…"
+        delay(2500)
+        tip = "运行时较大，通常需要几秒钟"
+    }
     Box(Modifier.fillMaxSize().background(EditorBg), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
             CircularProgressIndicator(color = Color(0xFF7AA2F7))
             Text("正在准备 Python 运行时…", color = Color(0xFFE6EDF3), fontSize = 16.sp)
-            Text("首次启动需要解压标准库，请稍候", color = Color(0xFF8B98A5), fontSize = 12.sp)
+            Text(tip, color = Color(0xFF8B98A5), fontSize = 12.sp)
         }
     }
 }
@@ -206,6 +221,7 @@ private fun MainScreen(runtime: PythonRuntime) {
     var jsReady by remember { mutableStateOf(false) }
     var editorError by remember { mutableStateOf<String?>(null) }
     var editorGeneration by remember { mutableStateOf(0) }
+    var menuOpen by remember { mutableStateOf(false) }
     var showFiles by remember { mutableStateOf(false) }
     var newFileName by remember { mutableStateOf("") }
 
@@ -403,6 +419,71 @@ private fun MainScreen(runtime: PythonRuntime) {
         if (terminalMode == TerminalMode.LOCAL) runLocal(cmd) else runTermux(cmd)
     }
 
+    fun shareFile(file: File, mime: String) {
+        try {
+            val uri = FileProvider.getUriForFile(context, "canner.andpy.fileprovider", file)
+            val share = Intent(Intent.ACTION_SEND).apply {
+                type = mime
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(share, "分享 AndPy 文件"))
+        } catch (e: Exception) {
+            AppLog.log("share", "share failed: ${e.message}")
+            toast("分享失败：${e.message}")
+        }
+    }
+
+    fun shareLogs() {
+        scope.launch {
+            val zip = withContext(Dispatchers.IO) { AppLog.zipLogs(context) }
+            if (zip == null) {
+                toast("暂无日志")
+                return@launch
+            }
+            AppLog.log("share", "logs zipped: ${zip.absolutePath}")
+            val size = zip.length()
+            if (size <= 0L) {
+                toast("日志为空")
+                return@launch
+            }
+            shareFile(zip, "application/zip")
+        }
+    }
+
+    fun backupWorkspaceNow() {
+        scope.launch {
+            val dir = withContext(Dispatchers.IO) { runtime.backupWorkspace() }
+            if (dir == null) {
+                toast("备份失败：存储不可用")
+            } else {
+                AppLog.log("backup", "workspace backed up to ${dir.absolutePath}")
+                toast("已备份到：${dir.absolutePath}")
+            }
+        }
+    }
+
+    fun exportWorkspace() {
+        scope.launch {
+            val out = File(context.cacheDir, "share/AndPy-workspace.zip")
+            val zip = withContext(Dispatchers.IO) { runtime.exportWorkspaceZip(out) }
+            if (zip == null) {
+                toast("导出失败")
+            } else {
+                shareFile(zip, "application/zip")
+            }
+        }
+    }
+
+    fun runInTermux() {
+        saveCurrent {
+            terminalMode = TerminalMode.TERMUX
+            terminalCwd = runtime.workspace
+            screen = AppScreen.TERMINAL
+            toast("已切换到 Termux 模式，请输入命令")
+        }
+    }
+
     fun openFile(name: String) {
         if (name == currentFile) {
             showFiles = false
@@ -547,8 +628,32 @@ private fun MainScreen(runtime: PythonRuntime) {
                         IconButton(onClick = { runCurrentFile() }) {
                             Icon(Icons.Default.PlayArrow, contentDescription = "运行")
                         }
+                        Box {
+                            IconButton(onClick = { menuOpen = true }) {
+                                Icon(Icons.Default.MoreVert, contentDescription = "更多")
+                            }
+                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("分享日志") },
+                                    onClick = { menuOpen = false; shareLogs() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("备份工作区") },
+                                    onClick = { menuOpen = false; backupWorkspaceNow() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("导出工作区") },
+                                    onClick = { menuOpen = false; exportWorkspace() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("在 Termux 中运行") },
+                                    onClick = { menuOpen = false; runInTermux() }
+                                )
+                            }
+                        }
                     } else {
                         TextButton(onClick = { terminalLog = "" }) { Text("清空") }
+                        TextButton(onClick = { shareLogs() }) { Text("日志") }
                         TextButton(onClick = { showTermuxHelp = true }) { Text("说明") }
                     }
                 }
@@ -815,6 +920,11 @@ private fun MainScreen(runtime: PythonRuntime) {
                         }
                     },
                     confirmButton = {
+                        TextButton(onClick = { showFiles = false; backupWorkspaceNow() }) {
+                            Text("备份工作区")
+                        }
+                    },
+                    dismissButton = {
                         TextButton(onClick = { showFiles = false }) { Text("关闭") }
                     }
                 )

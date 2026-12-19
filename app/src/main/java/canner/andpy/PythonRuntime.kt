@@ -5,7 +5,12 @@ import android.system.Os
 import android.util.Log
 import java.io.BufferedInputStream
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 /**
  * Bootstraps the bundled, relocatable CPython runtime.
@@ -158,6 +163,63 @@ class PythonRuntime(private val context: Context) {
         if (f.exists()) return true
         f.parentFile?.mkdirs()
         return f.createNewFile()
+    }
+
+    /** Candidate backup roots, in order of preference. */
+    fun backupRoots(): List<File> {
+        val roots = ArrayList<File>()
+        val ext = context.getExternalFilesDir(null)
+        if (ext != null) roots.add(File(ext, "backups"))
+        roots.add(File(context.filesDir, "backups"))
+        return roots
+    }
+
+    /**
+     * Write every workspace file into a zip under the first writable backup
+     * root. Returns the created file, or null if none could be written.
+     */
+    fun backupWorkspace(): File? {
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        for (root in backupRoots()) {
+            val dir = File(root, "workspace-$stamp").let { File(it, "code") }
+            try {
+                if (!dir.mkdirs() && !dir.isDirectory) continue
+                val files = workspace.listFiles()?.filter { it.isFile } ?: emptyList()
+                for (f in files) {
+                    f.copyTo(File(dir, f.name), overwrite = true)
+                }
+                // A README so the export is self-explanatory.
+                File(dir.parentFile, "README.txt").writeText(
+                    "AndPy workspace backup ($stamp)\n" +
+                        "Copy the .py files in code/ into the new app's workspace if needed.\n" +
+                        "AndPy workspace location inside the app: filesDir/workspace\n",
+                    Charsets.UTF_8
+                )
+                return dir.parentFile
+            } catch (e: Exception) {
+                AppLog.log("backup", "backupWorkspace to $root failed: ${e.message}")
+            }
+        }
+        return null
+    }
+
+    /** Export workspace files as a single zip (for sharing). */
+    fun exportWorkspaceZip(outFile: File): File? {
+        return try {
+            outFile.parentFile?.mkdirs()
+            ZipOutputStream(outFile.outputStream().buffered()).use { zos ->
+                val files = workspace.listFiles()?.filter { it.isFile } ?: emptyList()
+                for (f in files) {
+                    zos.putNextEntry(ZipEntry(f.name))
+                    f.inputStream().use { it.copyTo(zos) }
+                    zos.closeEntry()
+                }
+            }
+            outFile
+        } catch (e: Exception) {
+            AppLog.log("export", "exportWorkspaceZip failed: ${e.message}")
+            null
+        }
     }
 
     companion object {

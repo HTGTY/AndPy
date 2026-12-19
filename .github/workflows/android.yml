@@ -13,6 +13,11 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      ANDPY_KEYSTORE_BASE64: ${{ secrets.ANDPY_KEYSTORE_BASE64 }}
+      ANDPY_KEYSTORE_PASSWORD: ${{ secrets.ANDPY_KEYSTORE_PASSWORD }}
+      ANDPY_KEY_ALIAS: ${{ secrets.ANDPY_KEY_ALIAS }}
+      ANDPY_CERT_SHA256: ${{ secrets.ANDPY_CERT_SHA256 }}
 
     steps:
       - name: Checkout
@@ -32,6 +37,7 @@ jobs:
           echo "sdkmanager: $SDKMANAGER"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
       - name: Set up Gradle 8.7
         uses: gradle/actions/setup-gradle@v4
@@ -53,8 +59,24 @@ jobs:
           done
           echo "all editor assets referenced by index.html exist"
 
-      - name: Build debug APK
-        run: gradle assembleDebug --no-daemon --stacktrace --console=plain
+      - name: Prepare signing keystore
+        if: ${{ env.ANDPY_KEYSTORE_BASE64 != '' }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$ANDPY_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/andpy-release.p12"
+          chmod 600 "$RUNNER_TEMP/andpy-release.p12"
+          echo "ANDPY_KEYSTORE_PATH=$RUNNER_TEMP/andpy-release.p12" >> "$GITHUB_ENV"
+          echo "keystore prepared"
+
+      - name: Build APKs
+        run: |
+          set -euo pipefail
+          if [ -n "${ANDPY_KEYSTORE_PATH:-}" ]; then
+            gradle assembleDebug assembleRelease --no-daemon --stacktrace --console=plain
+          else
+            echo "::warning::Signing secrets are not configured; building debug APK only"
+            gradle assembleDebug --no-daemon --stacktrace --console=plain
+          fi
 
       - name: Verify APK contents
         run: |
@@ -68,20 +90,51 @@ jobs:
           unzip -l /tmp/python-assets.zip | grep -q "lib/python3.14/lib-dynload/_ssl.cpython-314-aarch64-linux-android.so"
           echo "verified: editor assets and python runtime are present in the APK"
 
-      - name: Upload APK
+      - name: Verify release signature
+        if: ${{ env.ANDPY_KEYSTORE_PATH != '' }}
+        run: |
+          set -euo pipefail
+          APK=app/build/outputs/apk/release/app-release.apk
+          test -f "$APK"
+          APKSIGNER="$(ls "$ANDROID_SDK_ROOT"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)"
+          "$APKSIGNER" verify --print-certs "$APK" | tee /tmp/apksigner.txt
+          ACTUAL=$(grep -i "SHA-256 digest" /tmp/apksigner.txt | head -1 | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f')
+          echo "actual cert sha256:   $ACTUAL"
+          echo "expected cert sha256: $ANDPY_CERT_SHA256"
+          if [ -n "$ANDPY_CERT_SHA256" ] && [ "$ACTUAL" != "$(printf '%s' "$ANDPY_CERT_SHA256" | tr 'A-F' 'a-f')" ]; then
+            echo "::error::Release APK is signed with an unexpected certificate"
+            exit 1
+          fi
+          echo "release signature matches the pinned certificate"
+
+      - name: Remove temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/andpy-release.p12"
+
+      - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
           name: AndPy-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
+      - name: Upload release APK
+        if: ${{ env.ANDPY_KEYSTORE_PATH != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: AndPy-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+
       - name: Publish APK on tag
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') && env.ANDPY_KEYSTORE_PATH != ''
         uses: softprops/action-gh-release@v2
         with:
           name: AndPy ${{ github.ref_name }}
           body: |
-            AndPy Android prototype (arm64, debug-signed).
+            AndPy Android prototype (arm64, release-signed with the AndPy release key).
             内置 Python 3.14.11 运行时，无需 proot。
           prerelease: true
-          files: app/build/outputs/apk/debug/app-debug.apk
+          files: |
+            app/build/outputs/apk/release/app-release.apk
+            app/build/outputs/apk/debug/app-debug.apk

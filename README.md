@@ -5,7 +5,7 @@ Android 上的轻量 Python 编辑器 + 终端。**不依赖 proot**，APK 内�
 
 - 包名：`canner.andpy`
 - 最低 Android：8.0（API 26），首期只打包 `arm64-v8a`
-- 当前阶段：**可安装原型 + 编辑器体验优化（P1）**（编辑器 / 文件 / 运行 / 本地终端 / Termux 命令桥接）
+- 当前阶段：**可安装原型 + P0 稳定交付 / P1 编辑器体验**（编辑器 / 文件 / 运行 / 本地终端 / Termux 命令桥接）
 
 ## 已实现
 
@@ -158,10 +158,29 @@ v0.4.0（P1）修改：
 - 修复启动解压竞态；CI 校验 HTML 引用的资源都存在
 - 升级 `v0.4.0`（versionCode 4）
 
+v0.4.0 真机验证通过：CodeMirror 6 修复了空行删行、删除选区时输入法退出和报错。
+v0.4.1 精简符号栏为撤销/重做、Tab、缩进、`()[]{}`、引号、`= # + - * / & < >`。
+
+v0.5.0（P0 稳定交付）：
+
+- **固定发布签名**：CI 用 GitHub Actions Secrets 中的 keystore 构建 `release` APK，
+  并校验签名证书 SHA-256 与 `ANDPY_CERT_SHA256` 一致；以后升级不必再卸载
+  - 密钥备份在手机：`/sdcard/Download/DSH-Go/AndPy-signing-backup/`
+  - GitHub Secrets：`ANDPY_KEYSTORE_BASE64`、`ANDPY_KEYSTORE_PASSWORD`、`ANDPY_KEY_ALIAS`、
+    `ANDPY_CERT_SHA256`（不会进入仓库）
+  - 从 v0.4.1（debug 签名）切到 v0.5.0（release 签名）仍需最后卸载一次；之后可覆盖升级
+- **备份与导出**：
+  - 文件对话框 → `备份工作区`：把当前工作区代码复制到
+    `/sdcard/Android/data/canner.andpy/files/backups/workspace-<时间>/code/`
+  - 编辑器右上角 ⋮ → `备份工作区` / `导出工作区`（zip 分享）
+- **日志入口**：编辑器 ⋮ → `分享日志`（仅打包日志 zip，不含工作区代码）；终端顶栏 → `日志`
+- **启动体验**：解压 Python 运行时期间显示进度提示文字
+- **Termux 快捷入口**：编辑器 ⋮ → `在 Termux 中运行`
+- CI 同时构建 debug / release，tag 触发的 Release 同时挂 release 和 debug APK
+
 ## 已知问题 / 下一步
 
-- v0.4.0 真机验证通过（CodeMirror 6 修复了空行删行/删除选区输入法退出与报错）
-- v0.4.1：精简符号栏为撤销/重做、Tab、缩进、()`[]{}`、引号、`= # + - * / & < >`
+- v0.5.0 的固定签名 Release、备份、日志分享需要真机确认
 - 终端目前是“命令输入 + 实时输出”，不是完整 PTY；如需 vim/top 交互可后续加 PTY
 - 文件管理暂只支持应用工作区；后续加文件树、多标签、SAF 导入/导出（P2）
 - 首次启动解压标准库需几秒，可后续优化为 zipimport/预编译

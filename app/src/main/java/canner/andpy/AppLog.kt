@@ -3,6 +3,8 @@ package canner.andpy
 import android.content.Context
 import android.util.Log
 import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
@@ -59,6 +61,31 @@ object AppLog {
             } catch (e: Exception) {
                 Log.e("AndPyLog", "terminal write failed", e)
             }
+        }
+    }
+
+    /**
+     * Zip the log files into a shareable file under cacheDir/share and return it.
+     * Only logs are included; no workspace source code.
+     */
+    fun zipLogs(context: Context): File? {
+        val base = logDir ?: return null
+        val outDir = File(context.cacheDir, "share")
+        outDir.mkdirs()
+        val out = File(outDir, "andpy-logs.zip")
+        return try {
+            ZipOutputStream(out.outputStream().buffered()).use { zos ->
+                val files = base.listFiles()?.filter { it.isFile } ?: emptyList()
+                for (f in files) {
+                    zos.putNextEntry(ZipEntry(f.name))
+                    f.inputStream().use { it.copyTo(zos) }
+                    zos.closeEntry()
+                }
+            }
+            out
+        } catch (e: Exception) {
+            Log.e("AndPyLog", "zip logs failed", e)
+            null
         }
     }
 
