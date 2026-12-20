@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.DocumentsContract
 import android.view.View
 import android.view.ViewTreeObserver
 import android.util.Base64
@@ -22,6 +23,8 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -112,6 +115,18 @@ private val TerminalBg = Color(0xFF080B10)
 
 private enum class AppScreen { EDITOR, TERMINAL }
 private enum class SettingsPage { ROOT, DISPLAY, DISPLAY_EDITOR, COMPLETION }
+private enum class FileTreeMode { WORKSPACE, EXTERNAL }
+
+private const val TREE_ROOT_KEY = "__root__"
+
+private data class FileTreeNode(
+    val id: String,
+    val name: String,
+    val isDir: Boolean
+)
+
+private data class VisibleFileNode(val depth: Int, val node: FileTreeNode)
+
 private enum class TerminalMode { LOCAL, TERMUX }
 
 private const val WELCOME_LOG =
@@ -229,7 +244,7 @@ private fun MainScreen(runtime: PythonRuntime) {
 
     var screen by remember { mutableStateOf(AppScreen.EDITOR) }
     var currentFile by remember { mutableStateOf(runtime.listFiles().firstOrNull() ?: "main.py") }
-    var files by remember { mutableStateOf(runtime.listFiles()) }
+    var currentUri by remember { mutableStateOf<String?>(null) }
     var loaded by remember { mutableStateOf(false) }
     var jsReady by remember { mutableStateOf(false) }
     var editorError by remember { mutableStateOf<String?>(null) }
@@ -238,6 +253,39 @@ private fun MainScreen(runtime: PythonRuntime) {
     var showFiles by remember { mutableStateOf(false) }
     var newFileName by remember { mutableStateOf("") }
     val prefs = remember { context.getSharedPreferences("andpy_prefs", Context.MODE_PRIVATE) }
+    var fileTreeMode by remember { mutableStateOf(FileTreeMode.WORKSPACE) }
+    var externalTreeUri by remember { mutableStateOf(prefs.getString("external_tree_uri", null)) }
+    var externalTreeName by remember { mutableStateOf("外部目录") }
+    var treeChildren by remember { mutableStateOf<Map<String, List<FileTreeNode>>>(emptyMap()) }
+    var expandedTreeDirs by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var treeLoading by remember { mutableStateOf(false) }
+
+    val folderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            } catch (e: Exception) {
+                AppLog.log("tree", "persist read/write failed: ${e.message}")
+                try {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                } catch (e2: Exception) {
+                    AppLog.log("tree", "persist read failed: ${e2.message}")
+                }
+            }
+            externalTreeUri = uri.toString()
+            prefs.edit().putString("external_tree_uri", uri.toString()).apply()
+            fileTreeMode = FileTreeMode.EXTERNAL
+            AppLog.log("tree", "external tree selected: $uri")
+        }
+    }
     var settingsPage by remember { mutableStateOf<SettingsPage?>(null) }
     var showSpaces by remember { mutableStateOf(prefs.getBoolean("show_spaces", true)) }
     var wrapLines by remember { mutableStateOf(prefs.getBoolean("wrap_lines", true)) }
@@ -321,6 +369,7 @@ private fun MainScreen(runtime: PythonRuntime) {
 
     fun saveCurrent(then: (() -> Unit)? = null) {
         val file = currentFile
+        val ext = currentUri
         readEditor { text ->
             if (text == null) {
                 // 编辑器还没加载完成：没有未保存的内容，直接继续。
@@ -329,7 +378,13 @@ private fun MainScreen(runtime: PythonRuntime) {
             }
             scope.launch {
                 val result = withContext(Dispatchers.IO) {
-                    runCatching { runtime.writeFile(file, text) }
+                    runCatching {
+                        if (ext != null) {
+                            writeExternalText(context, Uri.parse(ext), text)
+                        } else {
+                            runtime.writeFile(file, text)
+                        }
+                    }
                 }
                 if (result.isFailure) {
                     AppLog.log("file", "save failed $file: ${result.exceptionOrNull()?.message}")
@@ -553,13 +608,26 @@ private fun MainScreen(runtime: PythonRuntime) {
     }
 
     fun openFile(name: String) {
-        if (name == currentFile) {
+        if (currentUri == null && name == currentFile) {
             showFiles = false
             return
         }
         saveCurrent {
+            currentUri = null
             currentFile = name
-            files = runtime.listFiles()
+            showFiles = false
+        }
+    }
+
+    fun openExternalFile(uri: Uri, name: String) {
+        val uriString = uri.toString()
+        if (currentUri == uriString) {
+            showFiles = false
+            return
+        }
+        saveCurrent {
+            currentUri = uriString
+            currentFile = name
             showFiles = false
         }
     }
@@ -576,8 +644,8 @@ private fun MainScreen(runtime: PythonRuntime) {
             val ok = runCatching { runtime.createFile(name) }.isSuccess
             if (ok) {
                 newFileName = ""
+                currentUri = null
                 currentFile = name
-                files = runtime.listFiles()
                 showFiles = false
             } else {
                 toast("创建文件失败")
@@ -587,11 +655,62 @@ private fun MainScreen(runtime: PythonRuntime) {
 
     fun runCurrentFile() {
         val file = currentFile
+        val ext = currentUri
         saveCurrent {
-            terminalMode = TerminalMode.LOCAL
-            terminalCwd = runtime.workspace
-            screen = AppScreen.TERMINAL
-            runLocal("python " + ShellUtil.quote(file))
+            if (ext != null) {
+                // The embedded Python process cannot read SAF content URIs directly,
+                // so copy the current external file into an internal temp folder first.
+                val text = runCatching { readExternalText(context, Uri.parse(ext)) }.getOrDefault("")
+                val tempDir = File(runtime.workspace, ".andpy_external").apply { mkdirs() }
+                val safeName = file.substringAfterLast('/').substringAfterLast('\\').ifBlank { "main.py" }
+                val temp = File(tempDir, safeName)
+                runCatching { temp.writeText(text, Charsets.UTF_8) }
+                terminalMode = TerminalMode.LOCAL
+                terminalCwd = tempDir
+                screen = AppScreen.TERMINAL
+                runLocal("python " + ShellUtil.quote(temp.name))
+            } else {
+                terminalMode = TerminalMode.LOCAL
+                terminalCwd = runtime.workspace
+                screen = AppScreen.TERMINAL
+                runLocal("python " + ShellUtil.quote(file))
+            }
+        }
+    }
+
+    fun toggleTreeNode(node: FileTreeNode) {
+        if (expandedTreeDirs.contains(node.id)) {
+            expandedTreeDirs = expandedTreeDirs - node.id
+            return
+        }
+        expandedTreeDirs = expandedTreeDirs + node.id
+        if (treeChildren.containsKey(node.id)) return
+        val mode = fileTreeMode
+        val uri = externalTreeUri?.let(Uri::parse)
+        scope.launch {
+            val children = withContext(Dispatchers.IO) {
+                when {
+                    mode == FileTreeMode.WORKSPACE -> loadWorkspaceChildren(runtime, node.id)
+                    uri != null -> loadExternalChildren(context, uri, node.id)
+                    else -> emptyList()
+                }
+            }
+            if (fileTreeMode == mode) {
+                treeChildren = treeChildren + (node.id to children)
+            }
+        }
+    }
+
+    fun openTreeNode(node: FileTreeNode) {
+        if (node.isDir) {
+            toggleTreeNode(node)
+            return
+        }
+        if (fileTreeMode == FileTreeMode.WORKSPACE) {
+            openFile(node.id)
+        } else {
+            val treeUri = externalTreeUri?.let(Uri::parse) ?: return
+            openExternalFile(DocumentsContract.buildDocumentUriUsingTree(treeUri, node.id), node.name)
         }
     }
 
@@ -611,10 +730,13 @@ private fun MainScreen(runtime: PythonRuntime) {
 
     // Load the current file into CodeMirror whenever the editor page becomes ready
     // or the current file changes.
-    LaunchedEffect(loaded, jsReady, currentFile) {
+    LaunchedEffect(loaded, jsReady, currentFile, currentUri) {
         if (loaded && jsReady) {
             val text = withContext(Dispatchers.IO) {
-                runCatching { runtime.readFile(currentFile) }.getOrDefault("")
+                runCatching {
+                    val ext = currentUri
+                    if (ext != null) readExternalText(context, Uri.parse(ext)) else runtime.readFile(currentFile)
+                }.getOrDefault("")
             }
             holder.webView?.evaluateJavascript(
                 "AndPyEditor.setTextBase64('${encodeEditorBase64(text)}')", null
@@ -628,6 +750,35 @@ private fun MainScreen(runtime: PythonRuntime) {
             holder.webView?.evaluateJavascript("AndPyEditor.setShowSpaces($showSpaces)", null)
             holder.webView?.evaluateJavascript("AndPyEditor.setWrapLines($wrapLines)", null)
             pushCompletionSettings()
+        }
+    }
+
+    // Load the file tree whenever the dialog opens or the selected root changes.
+    LaunchedEffect(showFiles, fileTreeMode, externalTreeUri) {
+        if (!showFiles) return@LaunchedEffect
+        val mode = fileTreeMode
+        val uri = externalTreeUri?.let(Uri::parse)
+        if (mode == FileTreeMode.EXTERNAL && uri == null) return@LaunchedEffect
+        treeLoading = true
+        treeChildren = emptyMap()
+        expandedTreeDirs = emptySet()
+        val loaded = withContext(Dispatchers.IO) {
+            if (mode == FileTreeMode.WORKSPACE) {
+                mapOf(TREE_ROOT_KEY to loadWorkspaceChildren(runtime, TREE_ROOT_KEY))
+            } else if (uri != null) {
+                mapOf(TREE_ROOT_KEY to loadExternalChildren(context, uri, TREE_ROOT_KEY))
+            } else {
+                emptyMap()
+            }
+        }
+        if (mode == FileTreeMode.EXTERNAL && uri != null) {
+            externalTreeName = withContext(Dispatchers.IO) {
+                queryDocumentName(context, uri, DocumentsContract.getTreeDocumentId(uri))
+            }
+        }
+        if (fileTreeMode == mode) {
+            treeChildren = loaded
+            treeLoading = false
         }
     }
 
@@ -674,7 +825,7 @@ private fun MainScreen(runtime: PythonRuntime) {
                         Column {
                             Text("AndPy", fontWeight = FontWeight.Bold, fontSize = 18.sp)
                             Text(
-                                currentFile,
+                                currentFile + if (currentUri != null) " · 外部" else "",
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -984,33 +1135,115 @@ private fun MainScreen(runtime: PythonRuntime) {
                     onDismissRequest = { showFiles = false },
                     title = { Text("文件") },
                     text = {
-                        Column {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedTextField(
-                                    value = newFileName,
-                                    onValueChange = { newFileName = it },
-                                    modifier = Modifier.weight(1f),
-                                    singleLine = true,
-                                    placeholder = { Text("新文件名", fontSize = 12.sp) },
-                                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp)
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                TextButton(onClick = { createFile() }, enabled = newFileName.isNotBlank()) {
-                                    Text("新建")
+                        val visibleNodes = remember(treeChildren, expandedTreeDirs) {
+                            val result = ArrayList<VisibleFileNode>()
+                            fun add(parentKey: String, depth: Int) {
+                                val children = treeChildren[parentKey] ?: return
+                                for (child in children) {
+                                    result.add(VisibleFileNode(depth, child))
+                                    if (child.isDir && expandedTreeDirs.contains(child.id)) {
+                                        add(child.id, depth + 1)
+                                    }
                                 }
                             }
-                            Spacer(Modifier.height(8.dp))
+                            add(TREE_ROOT_KEY, 0)
+                            result
+                        }
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = { fileTreeMode = FileTreeMode.WORKSPACE }) {
+                                    Text(if (fileTreeMode == FileTreeMode.WORKSPACE) "● 工作区" else "工作区")
+                                }
+                                if (externalTreeUri != null) {
+                                    TextButton(onClick = { fileTreeMode = FileTreeMode.EXTERNAL }) {
+                                        Text(if (fileTreeMode == FileTreeMode.EXTERNAL) "● 外部目录" else "外部目录")
+                                    }
+                                    if (fileTreeMode == FileTreeMode.EXTERNAL) {
+                                        TextButton(onClick = { folderPicker.launch(null) }) { Text("更换…") }
+                                    }
+                                } else {
+                                    TextButton(onClick = { folderPicker.launch(null) }) { Text("打开外部目录…") }
+                                }
+                            }
+                            Text(
+                                if (fileTreeMode == FileTreeMode.WORKSPACE) "工作区"
+                                else "外部目录：$externalTreeName",
+                                color = Color(0xFF8B98A5),
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (fileTreeMode == FileTreeMode.WORKSPACE) {
+                                Spacer(Modifier.height(6.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    OutlinedTextField(
+                                        value = newFileName,
+                                        onValueChange = { newFileName = it },
+                                        modifier = Modifier.weight(1f),
+                                        singleLine = true,
+                                        placeholder = { Text("新文件名", fontSize = 12.sp) },
+                                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    TextButton(onClick = { createFile() }, enabled = newFileName.isNotBlank()) {
+                                        Text("新建")
+                                    }
+                                }
+                            } else {
+                                Text(
+                                    "外部目录暂不支持新建文件，可直接打开编辑并保存",
+                                    color = Color(0xFF8B98A5),
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.padding(top = 6.dp)
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            if (treeLoading) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Color(0xFF7AA2F7)
+                                )
+                            }
                             LazyColumn(Modifier.heightIn(max = 280.dp)) {
-                                items(files) { name ->
+                                if (!treeLoading && visibleNodes.isEmpty()) {
+                                    item {
+                                        Text(
+                                            if (fileTreeMode == FileTreeMode.EXTERNAL)
+                                                "无法读取该目录，请重新选择外部目录"
+                                            else "工作区为空",
+                                            color = Color(0xFF8B98A5),
+                                            fontSize = 12.sp,
+                                            modifier = Modifier.padding(vertical = 12.dp)
+                                        )
+                                    }
+                                }
+                                items(visibleNodes) { item ->
+                                    val node = item.node
                                     Row(
-                                        Modifier.fillMaxWidth().clickable { openFile(name) }
-                                            .padding(vertical = 12.dp),
+                                        Modifier.fillMaxWidth().clickable { openTreeNode(node) }
+                                            .padding(vertical = 9.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
+                                        Spacer(Modifier.width((item.depth * 14).dp))
                                         Text(
-                                            if (name == currentFile) "● $name" else name,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            fontSize = 14.sp,
+                                            when {
+                                                !node.isDir -> "  "
+                                                expandedTreeDirs.contains(node.id) -> "▾ "
+                                                else -> "▸ "
+                                            },
+                                            color = Color(0xFF7AA2F7),
+                                            fontSize = 12.sp,
+                                            fontFamily = FontFamily.Monospace
+                                        )
+                                        val isCurrent = fileTreeMode == FileTreeMode.WORKSPACE &&
+                                            currentUri == null && node.id == currentFile
+                                        Text(
+                                            (if (isCurrent) "● " else "") + node.name,
+                                            color = if (isCurrent) Color(0xFF7AA2F7)
+                                            else MaterialTheme.colorScheme.onSurface,
+                                            fontSize = 13.sp,
+                                            fontFamily = FontFamily.Monospace,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -1392,6 +1625,86 @@ private fun settingsPageDepth(page: SettingsPage?): Int = when (page) {
     SettingsPage.ROOT -> 1
     SettingsPage.DISPLAY, SettingsPage.COMPLETION -> 2
     SettingsPage.DISPLAY_EDITOR -> 3
+}
+
+private fun loadWorkspaceChildren(runtime: PythonRuntime, parentId: String): List<FileTreeNode> {
+    val dir = if (parentId == TREE_ROOT_KEY) runtime.workspace else File(runtime.workspace, parentId)
+    return dir.listFiles()
+        ?.filter { !it.name.startsWith(".") }
+        ?.map { f ->
+            FileTreeNode(
+                id = if (parentId == TREE_ROOT_KEY) f.name else "$parentId/${f.name}",
+                name = f.name,
+                isDir = f.isDirectory
+            )
+        }
+        ?.sortedWith(compareBy<FileTreeNode>({ !it.isDir }, { it.name.lowercase() }))
+        ?: emptyList()
+}
+
+private fun loadExternalChildren(context: Context, treeUri: Uri, parentDocId: String): List<FileTreeNode> {
+    val docId = if (parentDocId == TREE_ROOT_KEY) {
+        DocumentsContract.getTreeDocumentId(treeUri)
+    } else {
+        parentDocId
+    }
+    val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
+    val result = ArrayList<FileTreeNode>()
+    try {
+        context.contentResolver.query(
+            childrenUri,
+            arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE
+            ),
+            null, null, null
+        )?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val id = cursor.getString(0) ?: continue
+                val name = cursor.getString(1) ?: id
+                val mime = cursor.getString(2) ?: ""
+                result.add(
+                    FileTreeNode(
+                        id = id,
+                        name = name,
+                        isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
+                    )
+                )
+            }
+        }
+    } catch (e: Exception) {
+        AppLog.log("tree", "query failed: ${e.message}")
+    }
+    return result.sortedWith(compareBy<FileTreeNode>({ !it.isDir }, { it.name.lowercase() }))
+}
+
+private fun queryDocumentName(context: Context, treeUri: Uri, docId: String): String {
+    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+    try {
+        context.contentResolver.query(
+            docUri,
+            arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+            null, null, null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) return cursor.getString(0) ?: "外部目录"
+        }
+    } catch (e: Exception) {
+        AppLog.log("tree", "name query failed: ${e.message}")
+    }
+    return "外部目录"
+}
+
+private fun readExternalText(context: Context, uri: Uri): String {
+    return context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+        it.readText()
+    } ?: ""
+}
+
+private fun writeExternalText(context: Context, uri: Uri, text: String) {
+    val stream = context.contentResolver.openOutputStream(uri)
+        ?: throw IllegalStateException("无法打开外部文件写入流")
+    stream.bufferedWriter(Charsets.UTF_8).use { it.write(text) }
 }
 
 private fun normalizeTerminalCommand(command: String): String =
